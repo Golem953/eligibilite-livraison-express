@@ -90,28 +90,31 @@ Puis ouvrir http://127.0.0.1:5000.
 
 ### Variables d'environnement Docker (GitHub Environments)
 
-Les fichiers `.env.dev`, `.env.test` et `.env.prod`, lus par `docker-compose.dev.yml`, `docker-compose.test.yml` et `docker-compose.prod.yml`, ne sont pas dans git. Leur contenu est stocké sur GitHub, dans les Environments `development`, `test` et `production` du dépôt (*Settings → Environments*).
+Les fichiers `.env.dev`, `.env.test` et `.env.prod`, lus par `docker-compose.dev.yml`, `docker-compose.test.yml` et `docker-compose.prod.yml`, ne sont pas dans git. Leur contenu est stocké sur GitHub, dans les Environments `development`, `test` et `production` du dépôt (*Settings → Environments*), en deux parties :
 
-**Tout y est en _variables_, y compris les mots de passe, et c'est un choix volontaire.** GitHub ne laisse jamais relire un _secret_ (ni par l'interface, ni par l'API, ni par `gh`) : seul un workflow peut l'utiliser. Une _variable_, elle, se relit avec `gh`. C'est ce qui permet de recréer le `.env` de n'importe quel environnement, sur n'importe quel poste et depuis n'importe quelle branche, puis de simuler un déploiement avec l'image publiée sur ghcr.io, comme le ferait une CD. Avec des secrets, cette récupération serait impossible.
+| Stockage GitHub | Quelles clés | Relisible ? |
+|---|---|---|
+| **Secrets** d'Environment | Les valeurs sensibles : clés dont le nom finit par `PASSWORD`, `SECRET`, `_KEY` ou `API_KEYS`, et `TRAINING_SOURCE_URL` (elle contient le mot de passe MongoDB) | Non : chiffrés, utilisables seulement par un workflow GitHub Actions |
+| **Variables** d'Environment | Tout le reste : version de l'image, seuil du modèle, ports, planification… | Oui, avec `gh` |
 
-Pour créer le `.env` d'un environnement, puis lancer l'image publiée :
+| Environment | Secrets |
+|---|---|
+| `development` | `API_KEYS`, `TRAINING_SOURCE_URL` |
+| `test` | `API_KEYS`, `MONGO_ROOT_PASSWORD`, `MONGO_TRAINING_PASSWORD`, `MONGO_ETL_PASSWORD` |
+| `production` | `API_KEYS`, `TRAINING_SOURCE_URL`, `AIRFLOW_ADMIN_PASSWORD`, `AIRFLOW_DB_PASSWORD`, `AIRFLOW_FERNET_KEY`, `AIRFLOW_JWT_SECRET`, `AIRFLOW_API_SECRET_KEY` |
+
+`scripts/env.ps1` fait la synchronisation, avec `gh` connecté avec un compte qui administre le dépôt :
 
 ```powershell
-.\scripts\env.ps1 pull production  # GitHub Environment "production" -> .env.prod
+.\scripts\env.ps1 push production  # .env.prod -> GitHub : secrets d'un côté, variables de l'autre
+.\scripts\env.ps1 pull production  # GitHub -> .env.prod
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 ```
 
-Même chose avec `development` (→ `.env.dev`) ou `test` (→ `.env.test`). Pour modifier une valeur, changez-la sur GitHub puis relancez `pull`. Pour envoyer un fichier local complet : `.\scripts\env.ps1 push production`. Le script utilise `gh`, connecté avec un compte qui administre le dépôt.
+- **`push`** envoie chaque clé sensible en secret, et supprime la variable du même nom si elle existait encore : aucune copie en clair ne reste sur GitHub.
+- **`pull`** réécrit le fichier avec les variables. Un secret ne pouvant jamais être relu, le script garde la valeur déjà présente dans le fichier local ; s'il n'y en a pas, il écrit la clé vide et l'affiche en avertissement. La valeur se demande alors à l'équipe (gestionnaire de mots de passe). Sans elle, Compose refuse de démarrer en test et en prod.
 
-**Ce qui devrait être un secret** dans un vrai projet : ces valeurs donnent accès à des données ou à des comptes. Elles iraient en _secrets_ d'Environment, utilisés par un vrai déploiement (une CD qui écrit le `.env` sur le serveur), et ne seraient jamais relisibles.
-
-| Environment | Variables qui devraient être des secrets |
-|---|---|
-| `development` | aucune : pas de mot de passe, commandes en mémoire (`memory://`) |
-| `test` | `API_KEYS`, `MONGO_ROOT_PASSWORD`, `MONGO_TRAINING_PASSWORD`, `MONGO_ETL_PASSWORD` |
-| `production` | `API_KEYS`, `TRAINING_SOURCE_URL` (contient le mot de passe du compte MongoDB des analystes), `AIRFLOW_ADMIN_PASSWORD`, `AIRFLOW_DB_PASSWORD`, `AIRFLOW_FERNET_KEY`, `AIRFLOW_JWT_SECRET`, `AIRFLOW_API_SECRET_KEY` |
-
-Les autres valeurs (version de l'image, seuil du modèle, ports, planification…) ne sont pas sensibles : ce sont de vraies variables.
+Même chose avec `development` (→ `.env.dev`) ou `test` (→ `.env.test`).
 
 ## Utilisation
 

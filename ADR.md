@@ -547,6 +547,7 @@ En dev, les commandes sont en mémoire par défaut (ADR-0001) : l'option A ne co
   - `.env` jamais versionné (déjà exclu par `.gitignore`) ni copié dans les images (`.dockerignore` à créer, ADR-0003) ;
   - sur le VPS, fichier lisible par son seul propriétaire (`chmod 600`) ;
   - mots de passe différents par environnement, changés en cas de fuite.
+  - sur GitHub, les valeurs sensibles sont des **secrets** d'Environment (chiffrés, jamais relisibles) et le reste des variables ; `scripts/env.ps1` fait le partage et supprime toute copie restée en variable (README, « Variables d'environnement Docker »).
 - **Chiffrement en transit** : HTTPS pour l'API (partie « Entrées et sorties de l'API »). Les échanges avec MongoDB et MLflow restent sur le réseau Docker interne de la machine, ou passent par le tunnel SSH.
 - **Sauvegardes** : celles du MongoDB des analystes, à vérifier (sinon un `mongodump` quotidien), l'export de la base d'Airflow (`pg_dump`) et l'archive du volume `app_data` (modèle et runs MLflow), stockés hors du VPS, avec un test de restauration régulier.
 - **Génération de données synthétiques** : interdite quand `APP_ENV=prod`, ou soumise à une confirmation explicite.
