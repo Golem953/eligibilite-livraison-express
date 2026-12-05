@@ -11,7 +11,9 @@ Ce qui est en place :
 | Données d'entraînement | MongoDB des analystes, alimenté par l'ERP, lu en lecture seule. En dev : données synthétiques en mémoire ou MongoDB simulé | [ADR-0001](ADR.md), [ADR-0006](ADR.md), [ADR-0009](ADR.md) |
 | Entraînement | `python -m app train` : le nouveau modèle (challenger) remplace le modèle en service (champion) seulement s'il fait mieux sur les mêmes commandes récentes. Runs suivis dans MLflow | [ADR-0002](ADR.md), [ADR-0008](ADR.md) |
 | Orchestration | Airflow : réentraînement chaque nuit, s'il est arrivé assez de nouvelles commandes labellisées | [ADR-0010](ADR.md) |
-| Service | API FastAPI, canary du modèle à 90/10 (`CANARY_PERCENT`) | [ADR-0005](ADR.md) |
+| Service | API FastAPI protégée par clé d'API, canary du modèle à 90/10 (`CANARY_PERCENT`) | [ADR-0005](ADR.md), [ADR-0007](ADR.md) |
+| Temps réel | Flux `GET /stream/express` (Server-Sent Events) et page `/logisticien` : chaque commande éligible à l'express est poussée au logisticien dès sa prédiction | [ADR-0012](ADR.md) |
+| Monitoring | `GET /metrics` (format Prometheus), Prometheus et ses règles d'alerte (`monitoring/`) ; MLflow pour l'entraînement, Airflow pour l'orchestration | [ADR-0011](ADR.md) |
 | Déploiement | Docker Compose, un fichier par environnement (dev, test, prod), image de prod minimale | [ADR-0003](ADR.md), [ADR-0004](ADR.md) |
 | CI/CD | GitHub Actions : Ruff, pytest (avec un vrai MongoDB), chargement du DAG Airflow, publication de l'image sur GitHub Container Registry | [CONTRIBUTING.md](CONTRIBUTING.md#cicd) |
 
@@ -161,6 +163,9 @@ La documentation interactive est disponible sur http://127.0.0.1:8000/docs.
 | `GET /health` | Le processus est vivant | 200 |
 | `GET /health/ready` | Le modèle est chargé | 200, ou 503 si aucun modèle |
 | `POST /predict` | Prédit l'éligibilité d'une commande. En-tête `X-API-Key` obligatoire | 200, 401 sans clé valide, 422 si la commande est invalide, 503 si aucun modèle |
+| `GET /metrics` | Métriques Prometheus : requêtes par route et statut, latence, prédictions par version du modèle et décision, modèle chargé, abonnés au flux | 200 |
+| `GET /stream/express` | Flux temps réel (Server-Sent Events) des commandes éligibles à l'express. En-tête `X-API-Key` obligatoire | 200 (connexion ouverte), 401 sans clé valide |
+| `GET /logisticien` | Page web qui affiche le flux en direct, après saisie de la clé | 200 |
 
 Exemple d'appel avec le fichier `order.json` du dépôt :
 
@@ -173,6 +178,29 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/predict `
 ```bash
 curl -X POST http://127.0.0.1:8000/predict -H "X-API-Key: <une clé de API_KEYS>"   -H "Content-Type: application/json" -d @order.json
 ```
+
+### Suivre les commandes express en temps réel
+
+Ouvrez `http://127.0.0.1:8000/logisticien`, saisissez une clé de `API_KEYS` : chaque commande jugée éligible apparaît dès qu'elle est prédite, avec une notification du navigateur si vous l'autorisez. Sans navigateur :
+
+```bash
+curl -N -H "X-API-Key: <une clé de API_KEYS>" http://127.0.0.1:8000/stream/express
+```
+
+```text
+event: express
+data: {"order_id": "CMD-0001", "delivery_zone": "centre", "probability": 0.9377, "model_version": "1.0.0", "prediction_timestamp": "..."}
+```
+
+### Superviser l'API et le modèle
+
+`GET /metrics` expose les compteurs de l'API au format Prometheus. Prometheus les collecte et évalue les règles de `monitoring/alerts.yml` (API injoignable, modèle non chargé, erreurs, latence, part de commandes éligibles anormale). Il tourne en prod, et en dev avec le profil `monitoring` :
+
+```powershell
+docker compose -f docker-compose.dev.yml --env-file .env.dev --profile monitoring up -d --build
+```
+
+Interface : `http://127.0.0.1:9090` (onglets *Graph* et *Alerts*). Les métriques d'entraînement sont dans MLflow (`http://127.0.0.1:5000`), l'historique des réentraînements dans Airflow (prod).
 
 ### Format d'une commande
 

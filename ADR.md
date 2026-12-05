@@ -321,7 +321,7 @@ Raisons :
   - `train` écrit le modèle promu à `CANARY_MODEL_PATH`, au lieu d'écraser le stable, et l'essai commence à 0 % ;
   - après la généralisation, le canary est copié à `MODEL_PATH`, et `CANARY_PERCENT` revient à 0. Il devient le stable du prochain essai ;
   - le DAG de l'ADR-0010 sera adapté à ce fonctionnement.
-- **Chaque prédiction indique le modèle qui a répondu** : la réponse porte sa version (`model_version`), et un log par requête donne l'`order_id`, la version, la latence et l'erreur éventuelle. Comme l'API n'enregistre pas ses prédictions (ADR-0001), ce sont ces logs qui servent à comparer les deux modèles.
+- **Chaque prédiction indique le modèle qui a répondu** : la réponse porte sa version (`model_version`), et un log par requête donne l'`order_id`, la version, la latence et l'erreur éventuelle. Comme l'API n'enregistre pas ses prédictions (ADR-0001), ce sont ces logs et le compteur `livraison_predictions_total`, par version du modèle et par décision (ADR-0011), qui servent à comparer les deux modèles.
 - **`order_id` toujours présent** : il est facultatif dans `OrderEntity`, donc l'API en génère un (`uuid4`) s'il est absent, et le renvoie dans la réponse.
 - **La répartition est assemblée par la racine de composition** (`core/core.py`), qui charge les deux modèles. Le métier ne lit jamais la configuration lui-même.
 - **Tests** : pytest couvre 0 %, 100 %, et vérifie que la répartition à 10 % est stable pour un même `order_id`.
@@ -490,7 +490,7 @@ Ces choix s'accompagnent des mesures suivantes sur les entrées et les sorties.
 
 - **Clé d'API (dev)** : obligatoire sur toutes les routes métier (`/predict` et les suivantes), via l'en-tête `X-API-Key`. Elle est comparée en temps constant (`secrets.compare_digest`) aux clés autorisées. Une clé absente ou inconnue donne une réponse 401 sans détail.
 - **Jeton OAuth2 (prod)** : obligatoire sur les mêmes routes, via l'en-tête `Authorization: Bearer <jeton>`. L'API vérifie la signature du jeton avec les clés publiques du fournisseur d'identité (JWKS), ainsi que l'émetteur (`iss`), l'audience (`aud`), l'expiration (`exp`) et le périmètre requis (par exemple `predict`). Jeton absent, invalide ou expiré : 401. Périmètre insuffisant : 403. Les clients sont des machines, donc le flux OAuth2 utilisé est `client_credentials`.
-- **Routes publiques** : `/health` et `/health/ready` restent sans authentification dans les deux modes, car Docker et le reverse proxy s'en servent pour vérifier l'état du service.
+- **Routes publiques** : `/health` et `/health/ready` restent sans authentification dans les deux modes, car Docker et le reverse proxy s'en servent pour vérifier l'état du service. `/metrics` aussi, pour Prometheus (ADR-0011) : elle ne contient que des compteurs, et le reverse proxy ne l'expose pas sur Internet. Le flux temps réel `/stream/express` (ADR-0012) exige la clé, comme `/predict`.
 - **HTTPS** : sur le VPS, le reverse proxy (Caddy ou Traefik, ADR-0003) porte le certificat (Let's Encrypt) et redirige HTTP vers HTTPS. Le port de l'API n'est plus publié directement : seul le proxy est joignable. En local, HTTP sur `127.0.0.1` reste acceptable.
 - **Validation stricte** :
   - un schéma Pydantic dédié à l'API, distinct de l'entité du domaine `OrderEntity`, qui reste une dataclass sans dépendance à FastAPI ;
@@ -825,3 +825,118 @@ Raisons :
 - **Alertes** en cas d'échec du DAG (e-mail, Slack).
 - **Coupure de l'API** de quelques secondes à chaque promotion, le temps du redémarrage. Un rechargement à chaud du modèle la supprimerait.
 - **Base de métadonnées** : PostgreSQL dédié à Airflow, qui l'exige. C'est le seul PostgreSQL du système : les données de l'application sont dans MongoDB (ADR-0006).
+
+---
+
+## ADR-0011 — Comment superviser le système (Machine Learning et API de service)
+
+**Status :** Accepté
+**Date :** 05/12/2026
+
+### Contexte
+
+Jusqu'ici, le système ne s'observe que par morceaux :
+
+- **l'API** : `/health` (le processus vit) et `/health/ready` (un modèle est chargé), utilisés par le healthcheck Docker. Aucune mesure du trafic, des erreurs ni de la latence ;
+- **l'entraînement** : chaque run est dans MLflow, avec les métriques du nouveau modèle et celles du modèle en service (`champion_*`) ;
+- **l'orchestration** : l'historique des runs du DAG est dans l'interface d'Airflow ;
+- **le modèle en service** : rien ne montre comment il se comporte sur le vrai trafic. Pendant un canary (ADR-0005), on ne peut comparer les deux versions que dans les logs.
+
+Il faut savoir, sans lire les logs : si l'API répond, si elle répond vite et sans erreur, si un modèle est chargé, et si les décisions du modèle restent dans l'ordre de grandeur habituel.
+
+### Options considérées
+
+| Option | Avantage | Inconvénient |
+|---|---|---|
+| A. Logs seulement | Rien à ajouter | Rien n'alerte : il faut chercher le problème après coup. Aucune courbe |
+| B. Métriques au format Prometheus (`/metrics`), collectées par Prometheus, avec des règles d'alerte | Standard ouvert, auto-hébergé, gratuit. Requêtes et alertes sur les mêmes données. Tourne dans le même compose | Un service de plus. L'envoi des alertes demande un Alertmanager |
+| C. Service managé (Datadog, Grafana Cloud, Azure Monitor) | Tableaux de bord et alertes prêts à l'emploi | Payant au volume, données envoyées hors de la machine, écarté par l'ADR-0004 |
+
+### Décision
+
+**Option B : l'API expose `/metrics` au format Prometheus, et un service Prometheus la collecte et évalue des règles d'alerte.**
+
+| Ce qui est surveillé | Comment | Alerte (`monitoring/alerts.yml`) |
+|---|---|---|
+| L'API est joignable | `up{job="api"}` | `ApiInjoignable` après 2 minutes |
+| Un modèle est chargé | `livraison_model_loaded` | `ModeleNonCharge` après 5 minutes |
+| Erreurs de `/predict` | `livraison_http_requests_total` par route, méthode et statut | `TauxErreursEleve` au-delà de 5 % de 5xx pendant 10 minutes |
+| Latence de `/predict` | `livraison_http_request_duration_seconds_sum` / `_count` | `PredictionLente` au-delà de 500 ms en moyenne pendant 10 minutes |
+| Comportement du modèle | `livraison_predictions_total` par `model_version` et décision ; règle `livraison:part_eligibles:1h` | `PartEligiblesAnormale` si la part de commandes éligibles sort de 20-90 % pendant 1 heure |
+| Abonnés au flux temps réel | `livraison_express_subscribers` | aucune |
+| Entraînement | MLflow (métriques de chaque run, comparaison au champion) | aucune |
+| Orchestration | Interface d'Airflow, deux relances automatiques par tâche (ADR-0010) | aucune |
+
+Raisons :
+
+- **Le modèle est surveillé, pas seulement l'API.** Compter les prédictions par version et par décision montre une dérive (part d'éligibles inhabituelle) et sert directement au canary : les deux versions se comparent sur la même requête.
+- **Aucune dépendance de plus dans l'application** : `ApiMetrics` (`api/api_metrics.py`) écrit le format texte de Prometheus en quelques lignes.
+- **Tout reste sur la machine**, comme le reste de la pile (ADR-0004), sans coût.
+
+### Conséquences
+
+- **`/metrics` est publique, comme `/health`** : elle ne contient que des compteurs, aucune commande ni aucune clé. Le reverse proxy du VPS ne devra pas l'exposer sur Internet.
+- **Labels à nombre fini** : la route est le modèle de route (`/predict`), jamais le chemin brut, pour qu'une rafale d'URL inconnues ne crée pas des milliers de séries.
+- **Compteurs en mémoire** : ils repartent de zéro au redémarrage de l'API ; `rate()` de Prometheus gère cette remise à zéro.
+- **Prometheus** tourne en prod (`docker-compose.prod.yml`) et en dev avec le profil `monitoring` ; interface sur `127.0.0.1:9090`, rétention de 15 jours.
+- **Les alertes s'affichent dans Prometheus** (onglet *Alerts*) mais ne sont envoyées à personne.
+
+### Points restant ouverts
+
+- **Envoi des alertes** (e-mail, messagerie) avec un Alertmanager, au passage sur le VPS.
+- **Tableaux de bord** Grafana.
+- **Échec du DAG Airflow** : alerte à brancher (métriques StatsD d'Airflow, ou e-mail d'échec de tâche).
+- **Dérive par variable** (distance, météo…) : comparer la distribution des commandes reçues à celle des données d'entraînement.
+- **Seuils** des alertes à ajuster au trafic réel.
+
+---
+
+## ADR-0012 — Comment notifier un logisticien en temps réel
+
+**Status :** Accepté
+**Date :** 05/12/2026
+
+### Contexte
+
+Un logisticien veut être prévenu **au moment où** une commande arrive et qu'elle est éligible à la livraison express, pour organiser l'enlèvement. Aujourd'hui, seul le client qui appelle `/predict` connaît la décision.
+
+Contraintes : une seule machine (ADR-0003), pas de bus de messages, et l'accès doit rester protégé par la clé d'API (ADR-0007).
+
+### Options considérées
+
+| Option | Avantage | Inconvénient |
+|---|---|---|
+| A. Le logisticien interroge l'API régulièrement (polling) | Simple | Retard égal à l'intervalle, requêtes inutiles, et il faudrait stocker les décisions (ADR-0001 : l'API ne stocke rien) |
+| B. Server-Sent Events (SSE) : une connexion HTTP ouverte où l'API pousse chaque événement | Standard HTTP, sens unique serveur → client (notre besoin exact), traverse les proxys, fonctionne avec `curl` et un navigateur | Un abonné ne reçoit que les événements du processus de l'API |
+| C. WebSocket | Bidirectionnel | Le sens client → serveur est inutile ici ; protocole et authentification plus lourds |
+| D. Webhook : l'API appelle une URL du logisticien | Rien à garder ouvert côté logisticien | Il doit exposer un serveur ; relances et sécurité de l'appel sortant à gérer |
+| E. Bus de messages (Kafka, RabbitMQ, Redis) | Plusieurs instances, rejeu des messages | Un service de plus, surdimensionné pour une machine |
+
+### Décision
+
+**Option B : `GET /stream/express` diffuse en Server-Sent Events chaque commande jugée éligible par `/predict`.**
+
+- **Protégé par la clé d'API** (`X-API-Key`), comme `/predict` : sans clé valide, 401.
+- **Un événement `express` par commande éligible**, avec `order_id`, `delivery_zone`, `probability`, `model_version` et `prediction_timestamp`. L'API génère un `order_id` quand le client n'en envoie pas, pour que la notification désigne toujours une commande.
+- **Commentaire `keep-alive` toutes les 15 secondes**, pour que la connexion ne soit pas coupée par un proxy inactif.
+- **Une page pour le logisticien**, `GET /logisticien` : il saisit sa clé, la page se connecte au flux et affiche chaque commande dès son arrivée, avec une notification du navigateur s'il l'autorise. Elle utilise `fetch` et non `EventSource`, qui ne peut pas envoyer l'en-tête `X-API-Key`.
+
+Raisons :
+
+- **Le besoin va dans un seul sens**, du serveur vers le logisticien : c'est exactement ce que fait SSE, sans protocole supplémentaire.
+- **Aucun service à ajouter** : `ExpressNotifier` (`api/express_notifier.py`) garde une file par abonné dans le processus de l'API.
+- **Utilisable sans outil** : `curl -N -H "X-API-Key: …" …/stream/express` suffit pour un système, la page pour une personne.
+
+### Conséquences
+
+- **Un abonné trop lent perd ses plus anciennes notifications** (file de 100 événements), plutôt que de ralentir `/predict`.
+- **Pas de rejeu** : un logisticien déconnecté ne reçoit pas les commandes passées pendant son absence.
+- **Un seul processus** : avec plusieurs workers ou plusieurs conteneurs d'API, chaque abonné ne verrait que les commandes de son processus. C'est le cas aujourd'hui (un worker, un conteneur).
+- **Le nombre d'abonnés connectés** est suivi par `livraison_express_subscribers` (ADR-0011).
+- **Derrière le reverse proxy du VPS**, désactiver la mise en tampon sur cette route (l'API envoie déjà `X-Accel-Buffering: no`).
+
+### Points restant ouverts
+
+- **Plusieurs instances d'API** : passer par un bus de messages (Redis Pub/Sub, NATS) quand l'API sera répliquée.
+- **Filtrer par zone de livraison**, pour qu'un logisticien ne reçoive que les commandes de son secteur.
+- **Rejeu** des notifications manquées, si le besoin apparaît.

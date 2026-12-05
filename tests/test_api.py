@@ -195,3 +195,72 @@ def test_unexpected_error_hides_internal_details(settings_with_key, order):
 
     assert response.status_code == 500
     assert response.json() == {"code": "internal_error", "message": "Erreur interne"}
+
+
+# --- Monitoring (ADR-0011) ---
+
+
+def test_metrics_count_requests_and_predictions_by_model_version(client_with_model, order):
+    client_with_model.post("/predict", json=asdict(order))
+
+    client_with_model.headers.pop("X-API-Key")  # /metrics est public, comme /health
+    text = client_with_model.get("/metrics").text
+
+    assert 'livraison_predictions_total{model_version="test",decision="oui"} 1' in text
+    assert 'livraison_http_requests_total{route="/predict",method="POST",status="200"} 1' in text
+    assert "livraison_model_loaded 1" in text
+    assert "livraison_express_subscribers 0" in text
+
+
+def test_metrics_report_a_missing_model(client):
+    assert "livraison_model_loaded 0" in client.get("/metrics").text
+
+
+# --- Temps réel (ADR-0012) ---
+
+
+def test_stream_requires_a_valid_api_key(client_with_model):
+    client_with_model.headers.pop("X-API-Key")
+
+    assert client_with_model.get("/stream/express").status_code == 401
+
+
+@pytest.mark.parametrize(("probability", "notified"), [(0.8, True), (0.2, False)])
+def test_only_express_orders_are_published(
+    settings_with_key, fake_model, order, probability, notified
+):
+    service = MLPredict(fake_model(probability), threshold=0.5, model_version="test")
+    app = create_app(settings_with_key, predict_service=service)
+    published = []
+    app.state.express_notifier.publish = published.append
+
+    TestClient(app, headers={"X-API-Key": API_KEY}).post("/predict", json=asdict(order))
+
+    assert bool(published) is notified
+    if notified:
+        assert published[0]["order_id"] == order.order_id
+        assert published[0]["delivery_zone"] == order.delivery_zone
+
+
+def test_order_without_id_gets_one_in_response_and_notification(
+    settings_with_key, fake_model, order
+):
+    service = MLPredict(fake_model(0.8), threshold=0.5, model_version="test")
+    app = create_app(settings_with_key, predict_service=service)
+    published = []
+    app.state.express_notifier.publish = published.append
+
+    payload = asdict(order) | {"order_id": None}
+    body = TestClient(app, headers={"X-API-Key": API_KEY}).post("/predict", json=payload).json()
+
+    assert body["order_id"]
+    assert published[0]["order_id"] == body["order_id"]
+
+
+def test_logistician_page_is_served(client_with_model):
+    client_with_model.headers.pop("X-API-Key")
+
+    response = client_with_model.get("/logisticien")
+
+    assert response.status_code == 200
+    assert "stream/express" in response.text

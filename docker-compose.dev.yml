@@ -123,6 +123,23 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  # Monitoring (ADR-0011) : collecte /metrics de l'API et évalue monitoring/alerts.yml.
+  # Interface réservée à l'équipe, sur la machine seulement (tunnel SSH, ADR-0007).
+  prometheus:
+    <<: *hardening
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    profiles: ["monitoring"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./monitoring:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    restart: unless-stopped
+
   # --- Dev uniquement : un MongoDB et un ETL simulés à la place de ceux de la prod (ADR-0009) ---
   #   docker compose -f docker-compose.dev.yml --env-file .env.dev --profile etl up -d --build
   #   TRAINING_SOURCE_URL=mongodb://mongodb:27017/livraison_express dans .env.dev, puis train.
@@ -166,5 +183,6 @@ services:
 
 volumes:
   app_data:
+  prometheus_data:
   mongo_dev_data:
   mongo_dev_config:
