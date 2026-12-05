@@ -44,6 +44,8 @@ x-app: &app
     CANARY_MODEL_PATH: /data/artifacts/canary/express_delivery_model.joblib
     RANDOM_SEED: ${RANDOM_SEED:-42}
     LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    # Clés acceptées par /predict (ADR-0007).
+    API_KEYS: ${API_KEYS:?API_KEYS manquant}
     # Compte en lecture seule : l'entraînement ne peut rien écrire dans MongoDB.
     TRAINING_SOURCE_URL: mongodb://training_reader:${MONGO_TRAINING_PASSWORD:?MONGO_TRAINING_PASSWORD manquant}@mongodb:27017/livraison_express
     MODEL_PATH: /data/artifacts/express_delivery_model.joblib

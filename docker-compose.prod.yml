@@ -51,6 +51,8 @@ x-app: &app
     CANARY_MODEL_PATH: /data/artifacts/canary/express_delivery_model.joblib
     RANDOM_SEED: ${RANDOM_SEED:-42}
     LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    # Clés acceptées par /predict (ADR-0007).
+    API_KEYS: ${API_KEYS:?API_KEYS manquant}
     MODEL_PATH: /data/artifacts/express_delivery_model.joblib
     MLFLOW_TRACKING_URI: /data/mlruns
     MLFLOW_ALLOW_FILE_STORE: "true"

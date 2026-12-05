@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     model_path: str = "notebooks/artifacts/express_delivery_model.joblib"
     # Seuil de décision qui transforme une probabilité en oui/non (cellule 31).
     model_threshold: float = 0.5
+    # Clés acceptées dans l'en-tête X-API-Key de /predict, séparées par des virgules
+    # (ADR-0007). Vide : /predict refuse toutes les requêtes (401).
+    api_keys: str = ""
     # DEBUG | INFO | WARNING | ERROR
     log_level: str = "INFO"
     # Version du modèle servi (provisoire, voir ADR-0002).

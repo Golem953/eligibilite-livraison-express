@@ -403,7 +403,7 @@ Raisons :
 
 **Status :** Accepté
 **Date :** 26/10/2026
-**Révision :** 20/11/2026. Fusion des deux ADR qui traitaient ces sujets séparément (entrées et sorties de l'API, accès aux données), pour suivre la numérotation du cours. Comptes et sauvegardes portés sur MongoDB : l'application n'a pas de base PostgreSQL (ADR-0001, ADR-0006).
+**Révision :** 20/11/2026. Fusion des deux ADR qui traitaient ces sujets séparément (entrées et sorties de l'API, accès aux données), pour suivre la numérotation du cours. Le 05/12/2026 : partie dev implémentée (clé d'API, validation stricte, format d'erreur unique). Comptes et sauvegardes portés sur MongoDB : l'application n'a pas de base PostgreSQL (ADR-0001, ADR-0006).
 
 Cet ADR couvre deux surfaces, traitées l'une après l'autre dans chaque partie :
 
@@ -481,7 +481,7 @@ Pour les droits d'accès à la base :
 
 - **En dev, une clé d'API** : simple à mettre en place, aucun service supplémentaire, facile à utiliser dans les tests et avec `curl`.
 - **En prod, OAuth2 / JWT** : jetons à durée limitée (une fuite n'a d'effet que jusqu'à l'expiration du jeton), droits par périmètre, gestion des clients centralisée chez le fournisseur d'identité.
-- **Le mode est choisi par configuration** (`AUTH_MODE=api_key` ou `oauth2`), dans la racine de composition. Les routes ne dépendent que d'une dépendance FastAPI d'authentification, qui ne change pas de nom d'un mode à l'autre. Passer de B à C ne modifie donc pas les routes.
+- **Le mode sera choisi par configuration** (`AUTH_MODE=api_key` ou `oauth2`) quand OAuth2 existera : tant qu'il n'y a qu'un mode, la variable n'existe pas. Les routes ne dépendent que d'une dépendance FastAPI d'authentification, qui ne change pas de nom d'un mode à l'autre. Passer de B à C ne modifie donc pas les routes.
 - **HTTPS** dans les deux cas dès que l'API sort de `127.0.0.1`.
 
 Ces choix s'accompagnent des mesures suivantes sur les entrées et les sorties.
@@ -495,10 +495,9 @@ Ces choix s'accompagnent des mesures suivantes sur les entrées et les sorties.
 - **Validation stricte** :
   - un schéma Pydantic dédié à l'API, distinct de l'entité du domaine `OrderEntity`, qui reste une dataclass sans dépendance à FastAPI ;
   - variable manquante ou en trop : erreur 422 (`extra="forbid"`) ;
-  - bornes contrôlées (`hour` entre 0 et 23, `day_of_week` entre 0 et 6, `weekend` et `stock_available` dans {0, 1}, distances, poids et montants positifs, `carrier_capacity` entre 0 et 1) ;
-  - valeurs énumérées contrôlées (`weather`, `delivery_zone`, `customer_type`), sur les modalités connues du générateur ;
+  - bornes contrôlées (`hour` entre 0 et 23, `day_of_week` entre 0 et 6, `weekend` et `stock_available` dans {0, 1}, distances, poids, montants, temps de préparation et `carrier_capacity` positifs, sans borne haute pour `carrier_capacity` : de 0 à 1 dans le générateur de dev, de 5 à 50 dans l'ERP) ;
+  - valeurs énumérées contrôlées (`weather`, `delivery_zone`, `customer_type`), sur les modalités du générateur de dev et de l'ERP ;
   - si une route par lot est ajoutée, elle est limitée à 1000 commandes ;
-  - contraintes `CHECK` en base en seconde barrière (ADR-0001).
 - **Limitation du débit** : nombre de requêtes par minute et taille maximale des requêtes, appliqués par le reverse proxy.
 
 **Sorties**
@@ -556,12 +555,12 @@ En dev, les commandes sont en mémoire par défaut (ADR-0001) : l'option A ne co
 
 #### Entrées et sorties de l'API
 
-- **À implémenter maintenant (dev)** :
-  - une dépendance FastAPI (`Depends`) d'authentification sur les routes métier, avec l'implémentation par clé d'API ;
-  - les variables `AUTH_MODE` (défaut `api_key`) et `API_KEYS` dans `config.py`, `.env` et `.env.example` ;
-  - le schéma Pydantic d'entrée et sa conversion vers `OrderEntity` ;
-  - le gestionnaire d'erreurs global ;
-  - des tests des réponses 401 et 422 (le projet n'a pas encore de dossier `tests/`).
+- **Implémenté (dev)** :
+  - la dépendance d'authentification `require_api_key` sur `/predict` (`api/app.py`), déclarée comme schéma de sécurité `apiKey` dans `/docs` ;
+  - la variable `API_KEYS` (clés séparées par des virgules) dans `config.py`, les trois composes et les `.env.*.example`. Vide, `/predict` refuse tout (401) ; en test et en prod, Compose refuse de démarrer sans elle ;
+  - le schéma d'entrée `OrderRequest` (`api/order_request.py`) et sa conversion vers `OrderEntity` ;
+  - le format d'erreur unique `{code, message}`, avec `details` (champ et règle, sans la valeur reçue) pour les 422, et le gestionnaire global des erreurs inattendues (500 `internal_error`, trace dans les logs seulement) ;
+  - les tests des réponses 401, 422 et 500 (`tests/test_api.py`). Sans clé valide, une commande invalide reçoit 401 et non 422 : l'API ne révèle pas son format.
 - **À implémenter plus tard (prod)** :
   - l'implémentation OAuth2 de la même dépendance : vérification du jeton (par exemple avec PyJWT et le JWKS du fournisseur) ;
   - les variables `OAUTH2_ISSUER`, `OAUTH2_AUDIENCE` et l'URL du JWKS ;

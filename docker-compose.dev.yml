@@ -44,6 +44,8 @@ x-app: &app
     CANARY_MODEL_PATH: /data/artifacts/canary/express_delivery_model.joblib
     RANDOM_SEED: ${RANDOM_SEED:-42}
     LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    # Clés acceptées par /predict (ADR-0007). Vide : /predict répond 401.
+    API_KEYS: ${API_KEYS:-}
     TRAINING_SOURCE_URL: ${TRAINING_SOURCE_URL:-memory://}
     # Modèle et runs MLflow sur le volume partagé, pour qu'ils survivent aux conteneurs.
     MODEL_PATH: /data/artifacts/express_delivery_model.joblib

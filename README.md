@@ -58,6 +58,7 @@ Copier `.env.example` en `.env`. Une clé laissée vide prend la valeur par déf
 | `CANARY_MODEL_PATH` | `notebooks/artifacts/canary/express_delivery_model.joblib` | Fichier du modèle canary |
 | `CANARY_MODEL_VERSION` | `canary` | Version renvoyée par les prédictions du modèle canary |
 | `RANDOM_SEED` | `42` | Graine de la génération des données et de l'entraînement |
+| `API_KEYS` | vide | Clés acceptées dans l'en-tête `X-API-Key` de `/predict`, séparées par des virgules. Vide : `/predict` répond 401 (ADR-0007) |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` ou `ERROR` |
 
 ### MLflow
@@ -103,8 +104,8 @@ Même chose avec `development` (→ `.env.dev`) ou `test` (→ `.env.test`). Pou
 | Environment | Variables qui devraient être des secrets |
 |---|---|
 | `development` | aucune : pas de mot de passe, commandes en mémoire (`memory://`) |
-| `test` | `MONGO_ROOT_PASSWORD`, `MONGO_TRAINING_PASSWORD`, `MONGO_ETL_PASSWORD` |
-| `production` | `TRAINING_SOURCE_URL` (contient le mot de passe du compte MongoDB des analystes), `AIRFLOW_ADMIN_PASSWORD`, `AIRFLOW_DB_PASSWORD`, `AIRFLOW_FERNET_KEY`, `AIRFLOW_JWT_SECRET`, `AIRFLOW_API_SECRET_KEY` |
+| `test` | `API_KEYS`, `MONGO_ROOT_PASSWORD`, `MONGO_TRAINING_PASSWORD`, `MONGO_ETL_PASSWORD` |
+| `production` | `API_KEYS`, `TRAINING_SOURCE_URL` (contient le mot de passe du compte MongoDB des analystes), `AIRFLOW_ADMIN_PASSWORD`, `AIRFLOW_DB_PASSWORD`, `AIRFLOW_FERNET_KEY`, `AIRFLOW_JWT_SECRET`, `AIRFLOW_API_SECRET_KEY` |
 
 Les autres valeurs (version de l'image, seuil du modèle, ports, planification…) ne sont pas sensibles : ce sont de vraies variables.
 
@@ -159,17 +160,18 @@ La documentation interactive est disponible sur http://127.0.0.1:8000/docs.
 |---|---|---|
 | `GET /health` | Le processus est vivant | 200 |
 | `GET /health/ready` | Le modèle est chargé | 200, ou 503 si aucun modèle |
-| `POST /predict` | Prédit l'éligibilité d'une commande | 200, 422 si la commande est invalide, 503 si aucun modèle |
+| `POST /predict` | Prédit l'éligibilité d'une commande. En-tête `X-API-Key` obligatoire | 200, 401 sans clé valide, 422 si la commande est invalide, 503 si aucun modèle |
 
 Exemple d'appel avec le fichier `order.json` du dépôt :
 
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/predict `
+  -Headers @{ "X-API-Key" = "<une clé de API_KEYS>" } `
   -ContentType "application/json" -InFile order.json
 ```
 
 ```bash
-curl -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json" -d @order.json
+curl -X POST http://127.0.0.1:8000/predict -H "X-API-Key: <une clé de API_KEYS>"   -H "Content-Type: application/json" -d @order.json
 ```
 
 ### Format d'une commande
@@ -184,13 +186,13 @@ curl -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json" -
 | `weight_kg` | décimal | `2.4` |
 | `stock_available` | 0 ou 1 | `1` |
 | `preparation_time_min` | décimal | `18` |
-| `carrier_capacity` | décimal entre 0 et 1 | `0.85` |
-| `weather` | `normal`, `pluie`, `neige` ou `orage` | `"normal"` |
-| `delivery_zone` | `centre`, `proche_banlieue`, `banlieue` ou `rurale` | `"centre"` |
-| `customer_type` | `standard` ou `premium` | `"premium"` |
-| `order_id` | texte, facultatif | `"CMD-0001"` |
+| `carrier_capacity` | décimal positif (de 0 à 1 en dev, de 5 à 50 dans l'ERP) | `0.85` |
+| `weather` | `normal`, `pluie`, `neige`, `orage` (dev) ou `clear`, `rain`, `wind`, `snow` (ERP) | `"normal"` |
+| `delivery_zone` | `centre`, `proche_banlieue`, `banlieue`, `rurale` (dev) ou `centre`, `suburb`, `rural` (ERP) | `"centre"` |
+| `customer_type` | `standard`, `premium` (dev) ou `individual`, `business` (ERP) | `"premium"` |
+| `order_id` | texte de 1 à 64 caractères, facultatif | `"CMD-0001"` |
 
-`order_id` identifie la commande mais n'est pas utilisé par le modèle.
+`order_id` identifie la commande mais n'est pas utilisé par le modèle. Un champ inconnu, une valeur hors bornes ou une catégorie inconnue donnent une erreur 422 au format `{code, message, details}`.
 
 ## Structure du dépôt
 
@@ -231,7 +233,7 @@ pytest
 | `test_order_feature.py` | Le contrat des variables du modèle : mêmes colonnes, même ordre, `order_id` exclu |
 | `test_order_generator.py` | Le générateur de données : reproductible, labels binaires, identifiants uniques |
 | `test_ml_predict.py` | La décision selon le seuil, l'arrondi de la probabilité, la version et l'horodatage |
-| `test_api.py` | Les routes, les statuts 200/503/422, le contrat de réponse de `/predict`, et l'isolation de l'API (elle n'importe ni MLflow ni le code d'entraînement) |
+| `test_api.py` | Les routes, les statuts 200/401/422/500/503, la clé d'API, la validation stricte, le contrat de réponse de `/predict`, et l'isolation de l'API (elle n'importe ni MLflow ni le code d'entraînement) |
 | `test_training.py` | L'entraînement et ses métriques, le service d'entraînement, les stockages du modèle et des commandes, puis l'assemblage complet de bout en bout |
 
 Les classes reçoivent leurs dépendances au lieu de les créer : les tests leur passent un modèle ou un tracker MLflow factice. Ils sont rapides et ne dépendent pas d'un entraînement préalable.

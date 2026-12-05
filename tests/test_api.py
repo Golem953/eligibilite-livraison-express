@@ -12,18 +12,27 @@ from fastapi.testclient import TestClient
 from app.api.app import create_app
 from app.core.learning.ml_predict import MLPredict
 
+API_KEY = "cle-de-test"
+
 
 @pytest.fixture
-def client(settings):
+def settings_with_key(settings):
+    """Configuration de test avec deux clés d'API acceptées."""
+    return settings.model_copy(update={"api_keys": f"autre-cle, {API_KEY}"})
+
+
+@pytest.fixture
+def client(settings_with_key):
     """API démarrée sans modèle : MODEL_PATH pointe vers un fichier qui n'existe pas."""
-    return TestClient(create_app(settings))
+    return TestClient(create_app(settings_with_key), headers={"X-API-Key": API_KEY})
 
 
 @pytest.fixture
-def client_with_model(fake_model):
-    """API avec un modèle factice (probabilité 0,8), fourni sans fichier ni configuration."""
+def client_with_model(fake_model, settings_with_key):
+    """API avec un modèle factice (probabilité 0,8), fourni sans fichier."""
     service = MLPredict(fake_model(0.8), threshold=0.5, model_version="test")
-    return TestClient(create_app(predict_service=service))
+    app = create_app(settings_with_key, predict_service=service)
+    return TestClient(app, headers={"X-API-Key": API_KEY})
 
 
 def test_api_does_not_import_training_code():
@@ -106,3 +115,83 @@ def test_predict_rejects_a_missing_field(client_with_model, order):
     response = client_with_model.post("/predict", json=payload)
 
     assert response.status_code == 422
+
+
+# --- Authentification (ADR-0007) ---
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-API-Key": "mauvaise-cle"}, {"X-API-Key": ""}])
+def test_predict_requires_a_valid_api_key(client_with_model, order, headers):
+    client_with_model.headers.pop("X-API-Key")
+
+    response = client_with_model.post("/predict", json=asdict(order), headers=headers)
+
+    assert response.status_code == 401
+    assert response.json() == {"code": "unauthorized", "message": "Clé d'API absente ou invalide"}
+
+
+def test_unauthenticated_invalid_order_gets_401_not_422(client_with_model, order):
+    """Sans clé, l'API ne révèle rien du format attendu."""
+    client_with_model.headers.pop("X-API-Key")
+
+    response = client_with_model.post("/predict", json={"hour": 42})
+
+    assert response.status_code == 401
+
+
+def test_empty_api_keys_refuses_everything(settings, fake_model, order):
+    service = MLPredict(fake_model(0.8), threshold=0.5, model_version="test")
+    client = TestClient(create_app(settings, predict_service=service), headers={"X-API-Key": ""})
+
+    assert client.post("/predict", json=asdict(order)).status_code == 401
+
+
+def test_health_routes_stay_public(client_with_model):
+    client_with_model.headers.pop("X-API-Key")
+
+    assert client_with_model.get("/health").status_code == 200
+    assert client_with_model.get("/health/ready").status_code == 200
+
+
+# --- Validation stricte et format des erreurs (ADR-0007) ---
+
+
+@pytest.mark.parametrize(
+    ("change", "field"),
+    [
+        ({"hour": 42}, "hour"),
+        ({"day_of_week": 7}, "day_of_week"),
+        ({"weekend": 2}, "weekend"),
+        ({"distance_km": -1}, "distance_km"),
+        ({"weather": "tempete"}, "weather"),
+        ({"champ_inconnu": 1}, "champ_inconnu"),
+        ({"order_id": "x" * 65}, "order_id"),
+    ],
+)
+def test_predict_rejects_out_of_contract_values(client_with_model, order, change, field):
+    response = client_with_model.post("/predict", json=asdict(order) | change)
+
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "invalid_request"
+    assert [detail["field"] for detail in body["details"]] == [field]
+
+
+def test_predict_accepts_erp_categories(client_with_model, order):
+    erp = {"weather": "rain", "delivery_zone": "suburb", "customer_type": "business"}
+
+    assert client_with_model.post("/predict", json=asdict(order) | erp).status_code == 200
+
+
+def test_unexpected_error_hides_internal_details(settings_with_key, order):
+    class BrokenService:
+        def predict(self, order):
+            raise RuntimeError("chemin secret /srv/modele.joblib")
+
+    app = create_app(settings_with_key, predict_service=BrokenService())
+    client = TestClient(app, headers={"X-API-Key": API_KEY}, raise_server_exceptions=False)
+
+    response = client.post("/predict", json=asdict(order))
+
+    assert response.status_code == 500
+    assert response.json() == {"code": "internal_error", "message": "Erreur interne"}

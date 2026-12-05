@@ -374,7 +374,7 @@ Le chargement au démarrage évite de relire le fichier à chaque requête. Il n
 |---|---:|---|---|
 | `/health` | GET | processus vivant | normalement 200 |
 | `/health/ready` | GET | modèle disponible | 503 si absent |
-| `/predict` | POST | prédire une commande | 503 si modèle absent |
+| `/predict` | POST | prédire une commande (en-tête `X-API-Key` obligatoire) | 401 sans clé valide, 422 si commande invalide, 503 si modèle absent |
 
 Exemple de requête :
 
