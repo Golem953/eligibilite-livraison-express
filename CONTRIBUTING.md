@@ -119,6 +119,26 @@ Pour corriger la production sans embarquer ce qui attend dans `dev`.
 
 ## CI/CD
 
+Du poste du développeur à la production :
+
+```mermaid
+flowchart TB
+    DEV["Poste du développeur<br/>docker-compose.dev.yml"] -->|push feat/*| PRD["PR feat/* → dev"]
+    PRD -->|"CI : Ruff, pytest + MongoDB, DAG Airflow"| D[dev]
+    D -->|bouton Release| R[release/x.y.z]
+    R -->|"déployée à la main sur la machine de test<br/>docker-compose.test.yml"| TEST[Validation en test]
+    R --> PRM["PR release/x.y.z → main"]
+    TEST -.-> PRM
+    PRM -->|"CI + build de l'image prod<br/>+ contrôle d'origine"| M[main]
+    H["hotfix/x.y.z depuis main"] -->|PR + CI| M
+    M -->|"CD : CI complète, build, push"| G[("ghcr.io<br/>x.y.z · x.y · latest · sha")]
+    M -->|CD| T["tag vx.y.z<br/>release GitHub"]
+    M -.->|"CD, après un hotfix : PR de report"| D
+    G -->|"APP_VERSION dans .env.prod<br/>docker compose up -d"| P["Machine de prod<br/>docker-compose.prod.yml"]
+```
+
+Les contrôles, la construction et la publication de l'image sont automatiques (GitHub Actions). Les fusions de PR, le bouton Release et les déploiements sur les machines de test et de prod se font à la main (ADR-0003).
+
 Quatre workflows GitHub Actions, dans `.github/workflows/` :
 
 | Workflow | Déclenchement | Étapes |
