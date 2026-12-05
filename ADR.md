@@ -245,7 +245,7 @@ L'application ne tourne aujourd'hui que sur le poste du développeur. Il n'exist
 
 - **En local, rien ne doit être joignable depuis le réseau.** Les ports publiés par le compose (API 8000, MLflow 5000, Airflow 8080) doivent n'écouter que sur la machine (`127.0.0.1:8000:8000`). Sinon, un portable connecté à un réseau Wi-Fi partagé les exposerait (ADR-0007). Hors Docker, `serve` écoute déjà sur `127.0.0.1` par défaut.
 - **Sur le VPS** : choisir un hébergeur européen (données hébergées dans l'Union européenne), durcir le serveur (ADR-0007) et réserver un nom de domaine pour le certificat HTTPS (ADR-0007).
-- **Dimensionnement indicatif du VPS**, à vérifier une fois l'image construite : 2 vCPU et 4 Go de mémoire (l'entraînement scikit-learn charge les données en mémoire, et les dépendances incluent MLflow, pandas et pyarrow).
+- **Dimensionnement indicatif du VPS**, 4 vCPU et 8 Go de mémoire : Airflow (2 à 2,5 Go), l'API, MLflow, Prometheus et l'entraînement de nuit, qui charge les données en mémoire. Détail par conteneur et coûts comparés (local, VPS, cloud managé) : [BUDGET.md](BUDGET.md).
 - **Pas de garantie de disponibilité** : acceptable à ce stade du projet.
 
 ### Points restant ouverts
@@ -583,7 +583,7 @@ En dev, les commandes sont en mémoire par défaut (ADR-0001) : l'option A ne co
   - le chargement du modèle en `skops` dans `MlflowModelRepository` ;
   - le garde-fou de la génération de données ;
   - le script de sauvegarde.
-- **Si des données réelles sont utilisées un jour** : application du RGPD (minimisation des données, durée de conservation, registre des traitements).
+- **RGPD** : les commandes de l'ERP sont des données pseudonymisées (`order_id`) ; registre du traitement, minimisation, conservation et décision automatisée sont traités dans [RGPD.md](RGPD.md).
 
 ### Points restant ouverts
 

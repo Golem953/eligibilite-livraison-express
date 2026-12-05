@@ -36,6 +36,12 @@ x-hardening: &hardening
     - ALL
   security_opt:
     - no-new-privileges:true
+  # Rotation des logs (RGPD.md) : 5 fichiers de 10 Mo au plus par conteneur.
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
 
 # Réglages communs aux services qui exécutent l'application.
 x-app: &app

@@ -25,6 +25,8 @@ Ce qui est en place :
 | [ADR.md](ADR.md) | Décisions d'architecture (stockage, MLflow, déploiement, sécurité, source des données, orchestration) |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Branches, commits, revue de code |
 | [SECURITY.md](SECURITY.md) | Signaler une vulnérabilité |
+| [BUDGET.md](BUDGET.md) | Estimation budgétaire : local, VPS, cloud managé, et temps d'exploitation |
+| [RGPD.md](RGPD.md) | Données personnelles : registre du traitement, minimisation, conservation, décision automatisée, AI Act |
 
 ## Prérequis
 
