@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     # Clés acceptées dans l'en-tête X-API-Key de /predict, séparées par des virgules
     # (ADR-0007). Vide : /predict refuse toutes les requêtes (401).
     api_keys: str = ""
+    # Serveur RabbitMQ du flux temps réel (ADR-0012), par exemple
+    # `amqp://utilisateur:mot_de_passe@rabbitmq:5672/%2F`. Vide : rien n'est publié.
+    rabbitmq_url: str = ""
     # DEBUG | INFO | WARNING | ERROR
     log_level: str = "INFO"
     # Version du modèle servi (provisoire, voir ADR-0002).

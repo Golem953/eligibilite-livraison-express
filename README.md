@@ -12,7 +12,7 @@ Ce qui est en place :
 | Entraînement | `python -m app train` : le nouveau modèle (challenger) remplace le modèle en service (champion) seulement s'il fait mieux sur les mêmes commandes récentes. Runs suivis dans MLflow | [ADR-0002](ADR.md), [ADR-0008](ADR.md) |
 | Orchestration | Airflow : réentraînement chaque nuit, s'il est arrivé assez de nouvelles commandes labellisées | [ADR-0010](ADR.md) |
 | Service | API FastAPI protégée par clé d'API, canary du modèle à 90/10 (`CANARY_PERCENT`) | [ADR-0005](ADR.md), [ADR-0007](ADR.md) |
-| Temps réel | Flux `GET /stream/express` (Server-Sent Events) et page `/logisticien` : chaque commande éligible à l'express est poussée au logisticien dès sa prédiction | [ADR-0012](ADR.md) |
+| Temps réel | RabbitMQ : l'API publie chaque commande éligible à l'express dans la file `commandes_express` ; l'interface du logisticien (`http://127.0.0.1:8090`) la consomme et garde chaque commande jusqu'à ce qu'elle soit préparée | [ADR-0012](ADR.md) |
 | Monitoring | `GET /metrics` (format Prometheus), Prometheus et ses règles d'alerte (`monitoring/`) ; MLflow pour l'entraînement, Airflow pour l'orchestration | [ADR-0011](ADR.md) |
 | Déploiement | Docker Compose, un fichier par environnement (dev, test, prod), image de prod minimale | [ADR-0003](ADR.md), [ADR-0004](ADR.md) |
 | CI/CD | GitHub Actions : Ruff, pytest (avec un vrai MongoDB), chargement du DAG Airflow, publication de l'image sur GitHub Container Registry | [CONTRIBUTING.md](CONTRIBUTING.md#cicd) |
@@ -90,31 +90,27 @@ Puis ouvrir http://127.0.0.1:5000.
 
 ### Variables d'environnement Docker (GitHub Environments)
 
-Les fichiers `.env.dev`, `.env.test` et `.env.prod`, lus par `docker-compose.dev.yml`, `docker-compose.test.yml` et `docker-compose.prod.yml`, ne sont pas dans git. Leur contenu est stocké sur GitHub, dans les Environments `development`, `test` et `production` du dépôt (*Settings → Environments*), en deux parties :
+Les fichiers `.env.dev`, `.env.test` et `.env.prod`, lus par `docker-compose.dev.yml`, `docker-compose.test.yml` et `docker-compose.prod.yml`, ne sont pas dans git. Leurs valeurs de référence sont conservées sur GitHub, dans les Environments `development`, `test` et `production` du dépôt (*Settings → Environments*) :
 
 | Stockage GitHub | Quelles clés | Relisible ? |
 |---|---|---|
-| **Secrets** d'Environment | Les valeurs sensibles : clés dont le nom finit par `PASSWORD`, `SECRET`, `_KEY` ou `API_KEYS`, et `TRAINING_SOURCE_URL` (elle contient le mot de passe MongoDB) | Non : chiffrés, utilisables seulement par un workflow GitHub Actions |
-| **Variables** d'Environment | Tout le reste : version de l'image, seuil du modèle, ports, planification… | Oui, avec `gh` |
+| **Secrets** d'Environment | Les valeurs sensibles : mots de passe, clés, et `TRAINING_SOURCE_URL` (elle contient le mot de passe MongoDB) | Non : chiffrés, utilisables seulement par un workflow GitHub Actions |
+| **Variables** d'Environment | Tout le reste : version de l'image, seuil du modèle, ports, planification… | Oui |
 
-| Environment | Secrets |
-|---|---|
-| `development` | `API_KEYS`, `TRAINING_SOURCE_URL` |
-| `test` | `API_KEYS`, `MONGO_ROOT_PASSWORD`, `MONGO_TRAINING_PASSWORD`, `MONGO_ETL_PASSWORD` |
-| `production` | `API_KEYS`, `TRAINING_SOURCE_URL`, `AIRFLOW_ADMIN_PASSWORD`, `AIRFLOW_DB_PASSWORD`, `AIRFLOW_FERNET_KEY`, `AIRFLOW_JWT_SECRET`, `AIRFLOW_API_SECRET_KEY` |
+| Environment | Secrets | Variables |
+|---|---|---|
+| `development` | `API_KEYS` | `API_PORT`, `CANARY_MODEL_VERSION`, `CANARY_PERCENT`, `LOG_LEVEL`, `MLFLOW_PORT`, `MODEL_THRESHOLD`, `MODEL_VERSION`, `RANDOM_SEED`, `TRAINING_SOURCE_URL` |
+| `test` | `API_KEYS`, `MONGO_ROOT_PASSWORD`, `MONGO_TRAINING_PASSWORD`, `MONGO_ETL_PASSWORD`, `RABBITMQ_PASSWORD` | `API_PORT`, `ETL_BATCH_SIZE`, `ETL_HISTORY_ORDERS`, `ETL_INTERVAL_SECONDS`, `ETL_LIVE_ORDER_LIMIT`, `LOG_LEVEL`, `MLFLOW_PORT`, `MODEL_THRESHOLD`, `MODEL_VERSION`, `RANDOM_SEED` |
+| `production` | `API_KEYS`, `TRAINING_SOURCE_URL`, `RABBITMQ_PASSWORD`, `AIRFLOW_ADMIN_PASSWORD`, `AIRFLOW_DB_PASSWORD`, `AIRFLOW_FERNET_KEY`, `AIRFLOW_JWT_SECRET`, `AIRFLOW_API_SECRET_KEY` | `AIRFLOW_PORT`, `API_PORT`, `APP_VERSION`, `CANARY_MODEL_VERSION`, `CANARY_PERCENT`, `LOG_LEVEL`, `MLFLOW_PORT`, `MODEL_THRESHOLD`, `MODEL_VERSION`, `PROMOTION_METRIC`, `PROMOTION_MIN_GAIN`, `RANDOM_SEED`, `RETRAIN_MIN_NEW_ORDERS`, `RETRAIN_SCHEDULE` |
 
-`scripts/env.ps1` fait la synchronisation, avec `gh` connecté avec un compte qui administre le dépôt :
+Pour lancer un environnement sur un poste, copiez son modèle et remplissez-le avec les variables de l'Environment GitHub et les secrets transmis par l'équipe (un secret GitHub ne se relit jamais) :
 
 ```powershell
-.\scripts\env.ps1 push production  # .env.prod -> GitHub : secrets d'un côté, variables de l'autre
-.\scripts\env.ps1 pull production  # GitHub -> .env.prod
+Copy-Item .env.prod.example .env.prod   # puis remplir les valeurs
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 ```
 
-- **`push`** envoie chaque clé sensible en secret, et supprime la variable du même nom si elle existait encore : aucune copie en clair ne reste sur GitHub.
-- **`pull`** réécrit le fichier avec les variables. Un secret ne pouvant jamais être relu, le script garde la valeur déjà présente dans le fichier local ; s'il n'y en a pas, il écrit la clé vide et l'affiche en avertissement. La valeur se demande alors à l'équipe (gestionnaire de mots de passe). Sans elle, Compose refuse de démarrer en test et en prod.
-
-Même chose avec `development` (→ `.env.dev`) ou `test` (→ `.env.test`).
+Même chose avec `.env.test.example` (→ `.env.test`). En dev, `.env.dev` peut rester presque vide : chaque clé a une valeur par défaut, sauf `API_KEYS`. Sans leurs secrets, Compose refuse de démarrer en test et en prod.
 
 ## Utilisation
 
@@ -169,8 +165,6 @@ La documentation interactive est disponible sur http://127.0.0.1:8000/docs.
 | `GET /health/ready` | Le modèle est chargé | 200, ou 503 si aucun modèle |
 | `POST /predict` | Prédit l'éligibilité d'une commande. En-tête `X-API-Key` obligatoire | 200, 401 sans clé valide, 422 si la commande est invalide, 503 si aucun modèle |
 | `GET /metrics` | Métriques Prometheus : requêtes par route et statut, latence, prédictions par version du modèle et décision, modèle chargé, abonnés au flux | 200 |
-| `GET /stream/express` | Flux temps réel (Server-Sent Events) des commandes éligibles à l'express. En-tête `X-API-Key` obligatoire | 200 (connexion ouverte), 401 sans clé valide |
-| `GET /logisticien` | Page web qui affiche le flux en direct, après saisie de la clé | 200 |
 
 Exemple d'appel avec le fichier `order.json` du dépôt :
 
@@ -184,18 +178,15 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/predict `
 curl -X POST http://127.0.0.1:8000/predict -H "X-API-Key: <une clé de API_KEYS>"   -H "Content-Type: application/json" -d @order.json
 ```
 
-### Suivre les commandes express en temps réel
+### Suivre les commandes express en temps réel (logisticien)
 
-Ouvrez `http://127.0.0.1:8000/logisticien`, saisissez une clé de `API_KEYS` : chaque commande jugée éligible apparaît dès qu'elle est prédite, avec une notification du navigateur si vous l'autorisez. Sans navigateur :
+Chaque commande jugée éligible par `/predict` est publiée dans la file RabbitMQ `commandes_express`. Le service `logisticien` la consomme et l'affiche sur `http://127.0.0.1:8090` : une commande y reste jusqu'au clic sur « Préparée », même si la page ou le service redémarre. Les deux services démarrent avec le compose :
 
-```bash
-curl -N -H "X-API-Key: <une clé de API_KEYS>" http://127.0.0.1:8000/stream/express
+```powershell
+docker compose -f docker-compose.dev.yml --env-file .env.dev up -d --build api rabbitmq logisticien
 ```
 
-```text
-event: express
-data: {"order_id": "CMD-0001", "delivery_zone": "centre", "probability": 0.9377, "model_version": "1.0.0", "prediction_timestamp": "..."}
-```
+Sans Docker : `python -m src.app logisticien` (avec `RABBITMQ_URL`). L'interface de gestion de RabbitMQ, avec l'état de la file, est sur `http://127.0.0.1:15672` (utilisateur `livraison`).
 
 ### Superviser l'API et le modèle
 

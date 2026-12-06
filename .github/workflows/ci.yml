@@ -64,8 +64,23 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # RabbitMQ jetable, même image que les composes : publication et consommation des
+      # commandes express de bout en bout (ADR-0012).
+      rabbitmq:
+        image: rabbitmq:4.4.1-management@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52
+        env:
+          RABBITMQ_DEFAULT_USER: test
+          RABBITMQ_DEFAULT_PASS: test
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 10s
+          --health-timeout 10s
+          --health-retries 10
     env:
       TEST_MONGO_URL: mongodb://localhost:27017/livraison_express_test
+      TEST_RABBITMQ_URL: amqp://test:test@localhost:5672/%2F
     steps:
       - uses: actions/checkout@v4
 

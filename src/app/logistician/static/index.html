@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Livraisons express</title>
+<style>
+  :root { --fond: #f6f7f9; --texte: #1d2330; --discret: #5b6475; --accent: #0b6e4f; --carte: #fff; --bord: #dde1e8; --nouveau: #fff6d6; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fond: #14171d; --texte: #e8ebf1; --discret: #9aa3b2; --accent: #4cc38a; --carte: #1d2129; --bord: #2c323d; --nouveau: #3a3420; }
+  }
+  body { margin: 0; padding: 16px; font: 16px/1.5 system-ui, sans-serif; background: var(--fond); color: var(--texte); }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  p { color: var(--discret); margin: 0 0 16px; }
+  #etat { font-weight: 600; margin-bottom: 12px; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+       background: var(--carte); border: 1px solid var(--bord); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+  li.nouveau { background: var(--nouveau); }
+  li span { color: var(--discret); font-size: .9rem; }
+  button { padding: 8px 14px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Livraisons express à préparer</h1>
+  <p>Chaque commande que le modèle juge éligible arrive ici par RabbitMQ. Elle reste dans la file tant qu'elle n'est pas marquée préparée (ADR-0012).</p>
+  <div id="etat" role="status" aria-live="polite">Chargement…</div>
+  <ul id="livraisons"></ul>
+</main>
+<script>
+const etat = document.getElementById("etat");
+const liste = document.getElementById("livraisons");
+let connues = null;  // identifiants déjà affichés, pour repérer les nouvelles commandes
+
+async function preparer(id) {
+  await fetch(`livraisons/${id}/preparee`, { method: "POST" });
+  rafraichir();
+}
+
+function ligne(commande, nouvelle) {
+  const li = document.createElement("li");
+  if (nouvelle) li.className = "nouveau";
+  const texte = document.createElement("div");
+  const heure = new Date(commande.prediction_timestamp).toLocaleTimeString("fr-FR");
+  texte.innerHTML = "<strong></strong><br><span></span>";
+  texte.querySelector("strong").textContent = `${commande.order_id} · ${commande.delivery_zone}`;
+  texte.querySelector("span").textContent =
+    `${commande.distance_km} km · ${commande.weight_kg} kg · probabilité ${commande.probability} · ${heure}`;
+  const bouton = document.createElement("button");
+  bouton.textContent = "Préparée";
+  bouton.addEventListener("click", () => preparer(commande.id));
+  li.append(texte, bouton);
+  return li;
+}
+
+async function rafraichir() {
+  try {
+    const commandes = await (await fetch("livraisons")).json();
+    const nouvelles = connues === null ? [] : commandes.filter(c => !connues.has(c.id));
+    liste.replaceChildren(...commandes.map(c => ligne(c, nouvelles.includes(c))));
+    etat.textContent = `${commandes.length} livraison(s) à préparer`;
+    if (nouvelles.length && "Notification" in window && Notification.permission === "granted") {
+      new Notification("Nouvelle livraison express", { body: nouvelles.map(c => c.order_id).join(", ") });
+    }
+    connues = new Set(commandes.map(c => c.id));
+  } catch {
+    etat.textContent = "Interface injoignable";
+  }
+}
+
+if ("Notification" in window && Notification.permission === "default") {
+  document.body.addEventListener("click", () => Notification.requestPermission(), { once: true });
+}
+rafraichir();
+setInterval(rafraichir, 2000);
+</script>
+</body>
+</html>

@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 
 from ..config import Settings
+from ..domain.interface.express_publisher_interface import ExpressPublisherInterface
 from ..domain.interface.order_repository_interface import OrderRepositoryInterface
 from ..infrastructure.repository.file_model_repository import FileModelRepository
 from .learning.canary_predict import CanaryPredict
@@ -73,6 +74,18 @@ def build_prediction_service(settings: Settings) -> MLPredict | CanaryPredict | 
         model_version=settings.canary_model_version,
     )
     return CanaryPredict(stable, canary, settings.canary_percent)
+
+
+def build_express_publisher(settings: Settings) -> ExpressPublisherInterface | None:
+    """Publication des commandes express dans RabbitMQ (ADR-0012), si `RABBITMQ_URL` est fixée."""
+    if not settings.rabbitmq_url:
+        logger.info("RABBITMQ_URL vide : les commandes express ne sont pas publiées")
+        return None
+    from ..infrastructure.implementation.rabbitmq_express_publisher import (
+        RabbitMqExpressPublisher,
+    )
+
+    return RabbitMqExpressPublisher(settings.rabbitmq_url)
 
 
 def build_order_repository(settings: Settings) -> OrderRepositoryInterface:

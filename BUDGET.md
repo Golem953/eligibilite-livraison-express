@@ -11,10 +11,11 @@ Mémoire estimée de chaque conteneur de `docker-compose.prod.yml`, en fonctionn
 | `api` | 0,3 Go | modèle scikit-learn chargé en mémoire ; × 2 pendant un canary (ADR-0005) |
 | `mlflow` | 0,3 Go | interface seulement |
 | `prometheus` | 0,2 Go | 15 jours de rétention (ADR-0011) |
+| `rabbitmq`, `logisticien` | 0,3 Go | flux des commandes express (ADR-0012) |
 | Airflow : `airflow-apiserver`, `airflow-scheduler`, `airflow-dag-processor` | 2 à 2,5 Go | le plus gros poste |
 | `airflow-postgres`, `docker-proxy` | 0,2 Go | |
 | `train`, la nuit seulement | 0,5 à 1 Go | données d'entraînement chargées en mémoire |
-| **Total** | **≈ 4 à 4,5 Go** | |
+| **Total** | **≈ 4,5 à 5 Go** | |
 
 Le MongoDB des analystes n'est pas compté : il appartient aux analystes et tourne déjà (ADR-0006).
 

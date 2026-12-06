@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.api.app import create_app
 from app.core.learning.ml_predict import MLPredict
+from app.domain.interface.express_publisher_interface import ExpressPublisherInterface
 
 API_KEY = "cle-de-test"
 
@@ -209,58 +210,63 @@ def test_metrics_count_requests_and_predictions_by_model_version(client_with_mod
     assert 'livraison_predictions_total{model_version="test",decision="oui"} 1' in text
     assert 'livraison_http_requests_total{route="/predict",method="POST",status="200"} 1' in text
     assert "livraison_model_loaded 1" in text
-    assert "livraison_express_subscribers 0" in text
 
 
 def test_metrics_report_a_missing_model(client):
     assert "livraison_model_loaded 0" in client.get("/metrics").text
 
 
-# --- Temps réel (ADR-0012) ---
+# --- Publication des commandes express (ADR-0012) ---
 
 
-def test_stream_requires_a_valid_api_key(client_with_model):
-    client_with_model.headers.pop("X-API-Key")
+class RecordingPublisher(ExpressPublisherInterface):
+    """Publieur factice : garde ce qui aurait été envoyé à RabbitMQ."""
 
-    assert client_with_model.get("/stream/express").status_code == 401
+    def __init__(self, error: Exception | None = None):
+        self.published = []
+        self.error = error
+
+    def publish(self, order, prediction):
+        if self.error:
+            raise self.error
+        self.published.append((order, prediction))
 
 
-@pytest.mark.parametrize(("probability", "notified"), [(0.8, True), (0.2, False)])
-def test_only_express_orders_are_published(
-    settings_with_key, fake_model, order, probability, notified
-):
+def client_publishing_to(publisher, settings, fake_model, probability=0.8):
     service = MLPredict(fake_model(probability), threshold=0.5, model_version="test")
-    app = create_app(settings_with_key, predict_service=service)
-    published = []
-    app.state.express_notifier.publish = published.append
-
-    TestClient(app, headers={"X-API-Key": API_KEY}).post("/predict", json=asdict(order))
-
-    assert bool(published) is notified
-    if notified:
-        assert published[0]["order_id"] == order.order_id
-        assert published[0]["delivery_zone"] == order.delivery_zone
+    app = create_app(settings, predict_service=service, express_publisher=publisher)
+    return TestClient(app, headers={"X-API-Key": API_KEY})
 
 
-def test_order_without_id_gets_one_in_response_and_notification(
-    settings_with_key, fake_model, order
+@pytest.mark.parametrize(("probability", "published"), [(0.8, 1), (0.2, 0)])
+def test_only_express_orders_are_published(
+    settings_with_key, fake_model, order, probability, published
 ):
-    service = MLPredict(fake_model(0.8), threshold=0.5, model_version="test")
-    app = create_app(settings_with_key, predict_service=service)
-    published = []
-    app.state.express_notifier.publish = published.append
+    publisher = RecordingPublisher()
 
-    payload = asdict(order) | {"order_id": None}
-    body = TestClient(app, headers={"X-API-Key": API_KEY}).post("/predict", json=payload).json()
+    client_publishing_to(publisher, settings_with_key, fake_model, probability).post(
+        "/predict", json=asdict(order)
+    )
+
+    assert len(publisher.published) == published
+
+
+def test_order_without_id_gets_one_in_response_and_message(settings_with_key, fake_model, order):
+    publisher = RecordingPublisher()
+    client = client_publishing_to(publisher, settings_with_key, fake_model)
+
+    body = client.post("/predict", json=asdict(order) | {"order_id": None}).json()
 
     assert body["order_id"]
-    assert published[0]["order_id"] == body["order_id"]
+    assert publisher.published[0][1].order_id == body["order_id"]
 
 
-def test_logistician_page_is_served(client_with_model):
-    client_with_model.headers.pop("X-API-Key")
+def test_publication_failure_does_not_fail_the_prediction(settings_with_key, fake_model, order):
+    publisher = RecordingPublisher(error=ConnectionError("RabbitMQ injoignable"))
+    client = client_publishing_to(publisher, settings_with_key, fake_model)
 
-    response = client_with_model.get("/logisticien")
+    response = client.post("/predict", json=asdict(order))
 
     assert response.status_code == 200
-    assert "stream/express" in response.text
+    client.headers.pop("X-API-Key")
+    assert 'livraison_express_publications_total{result="error"} 1' in client.get("/metrics").text

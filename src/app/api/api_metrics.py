@@ -23,6 +23,7 @@ class ApiMetrics:
         self._duration_sum: defaultdict[Labels, float] = defaultdict(float)
         self._duration_count: defaultdict[Labels, int] = defaultdict(int)
         self._predictions: defaultdict[Labels, int] = defaultdict(int)
+        self._publications: defaultdict[Labels, int] = defaultdict(int)
         # nom -> (aide, fonction qui lit la valeur au moment de l'export)
         self._gauges = gauges or {}
 
@@ -35,6 +36,10 @@ class ApiMetrics:
     def record_prediction(self, model_version: str, decision: str) -> None:
         with self._lock:
             self._predictions[(("model_version", model_version), ("decision", decision))] += 1
+
+    def record_publication(self, ok: bool) -> None:
+        with self._lock:
+            self._publications[(("result", "ok" if ok else "error"),)] += 1
 
     def render(self) -> str:
         with self._lock:
@@ -62,6 +67,12 @@ class ApiMetrics:
                     "counter",
                     "Prédictions servies, par version du modèle et par décision.",
                     dict(self._predictions),
+                ),
+                (
+                    "livraison_express_publications_total",
+                    "counter",
+                    "Commandes express publiées dans RabbitMQ, par résultat.",
+                    dict(self._publications),
                 ),
             ]
         lines = []

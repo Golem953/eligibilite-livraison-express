@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """On construit les arguments de la ligne de commande (`serve`, `train`, `predict`)."""
+    """On construit les arguments de la ligne de commande (`serve`, `train`, `predict`, `logisticien`)."""
     parser = argparse.ArgumentParser(
         prog="livraison_express",
         description="Outils du projet eligibilite-livraison-express.",
@@ -44,8 +44,12 @@ def build_parser() -> argparse.ArgumentParser:
     subcommands = parser.add_subparsers(dest="command", required=True)
 
     serve = subcommands.add_parser("serve", help="Démarrer l'API de prédiction.")
-    serve.add_argument("--host", default="127.0.0.1", help="Adresse d'écoute (défaut : %(default)s).")
-    serve.add_argument("--port", type=int, default=8000, help="Port d'écoute (défaut : %(default)s).")
+    serve.add_argument(
+        "--host", default="127.0.0.1", help="Adresse d'écoute (défaut : %(default)s)."
+    )
+    serve.add_argument(
+        "--port", type=int, default=8000, help="Port d'écoute (défaut : %(default)s)."
+    )
 
     subcommands.add_parser(
         "train",
@@ -60,6 +64,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--file",
         required=True,
         help="Fichier JSON contenant une commande (champs du schéma OrderFeatures).",
+    )
+
+    logistician = subcommands.add_parser(
+        "logisticien",
+        help="Démarrer l'interface du logisticien, qui consomme les commandes express (RabbitMQ).",
+    )
+    logistician.add_argument(
+        "--host", default="127.0.0.1", help="Adresse d'écoute (défaut : %(default)s)."
+    )
+    logistician.add_argument(
+        "--port", type=int, default=8090, help="Port d'écoute (défaut : %(default)s)."
     )
 
     return parser
@@ -80,6 +95,8 @@ def main(argv: list[str] | None = None) -> int:
             return _train(settings)
         if args.command == "predict":
             return _predict(args.file, settings)
+        if args.command == "logisticien":
+            return _logistician(args, settings)
     except KeyboardInterrupt:
         print("Interrompu.", file=sys.stderr)
         return 1
@@ -96,6 +113,21 @@ def _serve(args: argparse.Namespace, settings: Settings) -> int:
     from .api.app import create_app
 
     uvicorn.run(create_app(settings), host=args.host, port=args.port)
+    return 0
+
+
+def _logistician(args: argparse.Namespace, settings: Settings) -> int:
+    """Consomme la file des commandes express et sert la page du logisticien (ADR-0012)."""
+    import uvicorn
+
+    from .logistician.app import create_logistician_app
+    from .logistician.express_order_consumer import ExpressOrderConsumer
+
+    if not settings.rabbitmq_url:
+        raise ValueError("RABBITMQ_URL est obligatoire pour l'interface du logisticien")
+    consumer = ExpressOrderConsumer(settings.rabbitmq_url)
+    consumer.start()
+    uvicorn.run(create_logistician_app(consumer), host=args.host, port=args.port)
     return 0
 
 

@@ -49,7 +49,7 @@ flowchart LR
         TRAIN["train<br/>image de l'application"]
         VOL[("volume app_data<br/>modèle .joblib + runs MLflow")]
         MLF["MLflow UI"]
-        API["API FastAPI<br/>/predict · /stream/express<br/>/metrics · /health"]
+        API["API FastAPI<br/>/predict · /metrics · /health"]
         PROM["Prometheus<br/>règles d'alerte"]
         AF --- AFDB
         AF -->|lance, puis redémarre l'API si promu| PX
@@ -60,16 +60,18 @@ flowchart LR
         MLF --> VOL
         API -->|charge le modèle au démarrage| VOL
         PROM -->|collecte /metrics| API
+        RMQ[("RabbitMQ<br/>file commandes_express")]
+        LOGI["Interface du logisticien<br/>:8090"]
+        API -->|publie les commandes express| RMQ
+        RMQ -->|consommées jusqu'à préparation| LOGI
     end
 
     GHCR[("GitHub Container Registry<br/>image APP_VERSION")]
     CLIENT["Client<br/>en-tête X-API-Key"]
-    LOGI["Logisticien<br/>page /logisticien"]
 
     GHCR -.->|docker compose up| API
     GHCR -.-> TRAIN
     CLIENT -->|POST /predict| API
-    API -->|SSE : commandes express| LOGI
 ```
 
 | Composant | Rôle | Décision |
@@ -78,7 +80,8 @@ flowchart LR
 | Labelliseur simulé | Joue le résultat réel des livraisons, que l'ERP simulé n'envoie pas | ADR-0009 |
 | Airflow, `train` | Réentraînement nocturne par lot ; le nouveau modèle ne remplace le champion que s'il fait mieux | ADR-0008, ADR-0010 |
 | Volume `app_data`, MLflow | Modèle servi et historique des entraînements | ADR-0002 |
-| API | Prédiction (clé d'API, validation stricte, canary 90/10), flux temps réel, métriques | ADR-0005, ADR-0007, ADR-0012 |
+| API | Prédiction (clé d'API, validation stricte, canary 90/10), publication des commandes express, métriques | ADR-0005, ADR-0007, ADR-0011 |
+| RabbitMQ, interface du logisticien | Flux temps réel : chaque commande express reste dans la file jusqu'à ce que le logisticien l'ait préparée | ADR-0012 |
 | Prometheus | Collecte des métriques et alertes sur l'API et le modèle | ADR-0011 |
 | GitHub Container Registry | Images publiées par la CD | ADR-0003 |
 
@@ -432,8 +435,6 @@ Le chargement au démarrage évite de relire le fichier à chaque requête. Il n
 | `/health/ready` | GET | modèle disponible | 503 si absent |
 | `/predict` | POST | prédire une commande (en-tête `X-API-Key` obligatoire) | 401 sans clé valide, 422 si commande invalide, 503 si modèle absent |
 | `/metrics` | GET | métriques Prometheus (ADR-0011) | — |
-| `/stream/express` | GET | flux temps réel des commandes express, Server-Sent Events (ADR-0012) | 401 sans clé valide |
-| `/logisticien` | GET | page web du flux temps réel | — |
 
 Exemple de requête :
 
@@ -593,7 +594,7 @@ Ce qui est en place : source MongoDB, réentraînement orchestré par Airflow av
 2. le déploiement sur la machine de prod reste manuel : la CD publie l'image sans la déployer (ADR-0003) ;
 3. pas encore d'OAuth2, de HTTPS ni de limite de débit : ils arriveront avec le reverse proxy du VPS (ADR-0007) ;
 4. les alertes s'affichent dans Prometheus sans être envoyées, et la dérive n'est suivie que par la part de commandes éligibles (ADR-0011) ;
-5. le flux temps réel ne tient qu'avec une seule instance de l'API (ADR-0012) ;
+5. l'interface du logisticien n'a pas d'authentification et ne gère qu'une file pour tous les secteurs (ADR-0012) ;
 6. l'API n'enregistre pas ses prédictions : pas d'audit ni de mesure de la qualité sur le trafic réel (ADR-0001).
 
 ```mermaid

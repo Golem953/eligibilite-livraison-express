@@ -36,6 +36,15 @@ groups:
         annotations:
           summary: "/predict met en moyenne plus de 500 ms à répondre."
 
+  - name: streaming
+    rules:
+      - alert: PublicationExpressEnEchec
+        expr: increase(livraison_express_publications_total{result="error"}[5m]) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Des commandes express ne sont plus publiées dans RabbitMQ : le logisticien ne les voit pas (ADR-0012)."
+
   - name: modele
     rules:
       # Part de commandes jugées éligibles, par version du modèle. Une part qui s'écarte

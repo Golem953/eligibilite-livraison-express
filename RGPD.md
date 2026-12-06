@@ -17,7 +17,7 @@ En dev et en test, les commandes sont synthétiques (générateur, ETL simulé) 
 | Personnes concernées | Clients qui passent commande |
 | Données | Variables de la commande (heure, jour, distance, montant, poids, stock, temps de préparation, capacité du transporteur, météo, zone, type de client) et son identifiant `order_id` |
 | Données exclues | Nom, adresse précise, coordonnées, moyen de paiement : le modèle n'en a pas besoin, l'application ne les reçoit jamais |
-| Destinataires | L'équipe projet ; le logisticien (identifiant, zone, probabilité des commandes express) |
+| Destinataires | L'équipe projet ; le logisticien, par RabbitMQ (identifiant, zone, distance, poids et probabilité des commandes express) |
 | Sous-traitants | Hébergeur du VPS, dans l'Union européenne (ADR-0004). GitHub n'héberge que le code et les images, jamais de données |
 | Transferts hors UE | Aucun |
 
@@ -26,7 +26,7 @@ En dev et en test, les commandes sont synthétiques (générateur, ETL simulé) 
 | Principe (article 5) | Mise en œuvre |
 |---|---|
 | **Minimisation** | Seules les 12 variables du modèle et l'`order_id` sont traitées. Les catégories (`delivery_zone`, `customer_type`) sont volontairement grossières : pas d'adresse ni de code postal |
-| **Limitation de la conservation** | L'API n'enregistre ni les commandes ni les prédictions (ADR-0001). Les logs des conteneurs de l'application (API, entraînement, MLflow, Prometheus) tournent : 5 fichiers de 10 Mo au plus par conteneur (`docker-compose.prod.yml`). Prometheus garde 15 jours de compteurs, sans donnée de commande (ADR-0011). Les données d'entraînement restent dans le MongoDB des analystes, sous leur propre durée de conservation |
+| **Limitation de la conservation** | L'API n'enregistre ni les commandes ni les prédictions (ADR-0001). Les logs des conteneurs de l'application (API, entraînement, MLflow, Prometheus) tournent : 5 fichiers de 10 Mo au plus par conteneur (`docker-compose.prod.yml`). Prometheus garde 15 jours de compteurs, sans donnée de commande (ADR-0011). Une commande express reste dans RabbitMQ jusqu'à ce que le logisticien l'ait préparée, puis en disparaît (ADR-0012). Les données d'entraînement restent dans le MongoDB des analystes, sous leur propre durée de conservation |
 | **Exactitude** | Validation stricte des commandes reçues (ADR-0007) et des documents lus dans MongoDB (ADR-0009) : une donnée invalide est refusée, jamais corrigée en silence |
 | **Intégrité et confidentialité** (article 32) | Clé d'API sur `/predict` et sur le flux temps réel, comptes MongoDB en lecture seule, ports limités à la machine, conteneurs non root et en lecture seule, secrets hors du dépôt (ADR-0007) |
 | **Protection dès la conception** (article 25) | Les modèles MLflow ne contiennent que le pipeline et ses métriques, aucune commande. Les messages d'erreur de l'API ne recopient jamais les valeurs reçues |

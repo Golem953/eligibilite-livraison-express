@@ -239,7 +239,7 @@ Le DAG `retrain_express_model` (`airflow/dags/`) tourne chaque nuit à 2 h. Il n
 
 ### Règles pour les fichiers `.env.<environnement>`
 
-- Récupérez `.env.dev`, `.env.test` ou `.env.prod` depuis les GitHub Environments du dépôt : `.\scripts\env.ps1 pull <development|test|production>` (voir README, « Variables d'environnement Docker »). Les modèles `.env.*.example` documentent chaque clé ; après une modification d'un fichier local, renvoyez-le avec `.\scripts\env.ps1 push <development|test|production>`.
+- Créez `.env.test` ou `.env.prod` en copiant le modèle `.env.*.example`, qui documente chaque clé, et remplissez-le avec les valeurs des GitHub Environments du dépôt (voir README, « Variables d'environnement Docker »). Une nouvelle clé s'ajoute à la fois au modèle et à l'Environment GitHub : en secret si elle est sensible, en variable sinon.
 - Ne laissez aucune clé vide : l'application refuse une valeur vide pour un nombre.
 - Ces fichiers sont lus par Compose, pas par l'application. Ne mettez pas `APP_ENV` dans le fichier `.env` lu par l'application : elle refuse les clés qu'elle ne connaît pas.
 - Les fichiers `.env.*` sont exclus de git (sauf `.env.example` et les modèles `.env.*.example`), car ceux de test et de prod contiennent des secrets.

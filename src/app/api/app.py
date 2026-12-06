@@ -1,29 +1,30 @@
-"""API HTTP de livraison express : prédiction, santé, métriques et notifications en temps réel."""
+"""API HTTP de livraison express : prédiction, santé et métriques.
+
+Chaque commande éligible à l'express est aussi publiée dans RabbitMQ pour le logisticien
+(ADR-0012).
+"""
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 import time
 import uuid
 from dataclasses import replace
-from pathlib import Path
 from secrets import compare_digest
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Security
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.security import APIKeyHeader
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..config import Settings
-from ..core.core import build_prediction_service
+from ..core.core import build_express_publisher, build_prediction_service
 from ..core.learning.canary_predict import CanaryPredict
 from ..core.learning.ml_predict import MLPredict
 from ..domain.entities.prediction_entity import PredictionEntity
+from ..domain.interface.express_publisher_interface import ExpressPublisherInterface
 from .api_metrics import ApiMetrics
-from .express_notifier import ExpressNotifier
 from .order_request import OrderRequest
 
 logger = logging.getLogger(__name__)
@@ -36,9 +37,6 @@ ERROR_CODES = {
     405: "method_not_allowed",
     503: "model_unavailable",
 }
-LOGISTICIAN_PAGE = Path(__file__).parent / "static" / "logisticien.html"
-# Un commentaire SSE régulier garde la connexion ouverte à travers proxys et pare-feux.
-KEEP_ALIVE_SECONDS = 15
 
 
 def _error(status_code: int, code: str, message: str, **extra) -> JSONResponse:
@@ -51,11 +49,13 @@ def _error(status_code: int, code: str, message: str, **extra) -> JSONResponse:
 def create_app(
     settings: Settings | None = None,
     predict_service: MLPredict | CanaryPredict | None = None,
+    express_publisher: ExpressPublisherInterface | None = None,
 ) -> FastAPI:
     """Créer l'API.
 
-    Sans `predict_service`, le modèle enregistré est chargé une seule fois, ici. Les
-    tests peuvent en fournir un directement, sans fichier.
+    Sans `predict_service`, le modèle enregistré est chargé une seule fois, ici. Sans
+    `express_publisher`, il vient de `RABBITMQ_URL` (aucune publication si elle est vide).
+    Les tests peuvent fournir les deux directement.
     """
     api = FastAPI(title="Livraison Express Lite")
     settings = settings or Settings()
@@ -68,17 +68,13 @@ def create_app(
     if predict_service is None:
         logger.warning("API démarrée sans modèle chargé")
     api.state.predict_service = predict_service
-    notifier = ExpressNotifier()
-    api.state.express_notifier = notifier
+    if express_publisher is None:
+        express_publisher = build_express_publisher(settings)
     metrics = ApiMetrics(
         gauges={
             "livraison_model_loaded": (
                 "1 si un modèle est chargé, 0 sinon.",
                 lambda: int(api.state.predict_service is not None),
-            ),
-            "livraison_express_subscribers": (
-                "Logisticiens connectés au flux temps réel.",
-                lambda: notifier.subscriber_count,
             ),
         }
     )
@@ -155,16 +151,14 @@ def create_app(
             order = replace(order, order_id=str(uuid.uuid4()))
         prediction = predict_service.predict(order)
         metrics.record_prediction(prediction.model_version, prediction.decision)
-        if prediction.express_eligible:
-            notifier.publish(
-                {
-                    "order_id": prediction.order_id,
-                    "delivery_zone": order.delivery_zone,
-                    "probability": prediction.probability,
-                    "model_version": prediction.model_version,
-                    "prediction_timestamp": prediction.prediction_timestamp,
-                }
-            )
+        if prediction.express_eligible and express_publisher is not None:
+            try:
+                express_publisher.publish(order, prediction)
+                metrics.record_publication(ok=True)
+            except Exception:
+                # Le client a sa prédiction ; seule la notification au logisticien est perdue.
+                logger.exception("Commande express %s non publiée", order.order_id)
+                metrics.record_publication(ok=False)
         return prediction
 
     @api.get("/metrics", response_class=PlainTextResponse)
@@ -174,34 +168,5 @@ def create_app(
         Le reverse proxy ne doit pas l'exposer sur Internet (ADR-0011).
         """
         return metrics.render()
-
-    @api.get("/stream/express", dependencies=[Depends(require_api_key)])
-    async def stream_express(request: Request) -> StreamingResponse:
-        """Flux Server-Sent Events : un événement `express` par commande éligible (ADR-0012)."""
-        queue = notifier.subscribe()
-
-        async def events():
-            try:
-                yield ": connecté\n\n"
-                while not await request.is_disconnected():
-                    try:
-                        event = await asyncio.wait_for(queue.get(), KEEP_ALIVE_SECONDS)
-                    except TimeoutError:
-                        yield ": keep-alive\n\n"
-                        continue
-                    yield f"event: express\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
-            finally:
-                notifier.unsubscribe(queue)
-
-        return StreamingResponse(
-            events(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
-
-    @api.get("/logisticien", include_in_schema=False)
-    def logistician_page() -> FileResponse:
-        """Page web du logisticien : elle se connecte au flux avec sa clé d'API."""
-        return FileResponse(LOGISTICIAN_PAGE, media_type="text/html")
 
     return api

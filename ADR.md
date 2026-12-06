@@ -178,7 +178,7 @@ La plateforme doit :
 
 - **Un fichier complet par environnement**, plutôt qu'un fichier unique avec des profils ou des surcharges : les environnements n'ont ni les mêmes services ni la même origine d'image. Chaque fichier se lit seul et montre exactement ce qui tourne.
 - **La même image de la validation à la prod** : l'étape `test` du `Dockerfile` est identique à `prod`. Ce qui a été validé sur une release est ce qui part en production.
-- **Seule la configuration change d'une machine à l'autre** : le fichier `.env.<environnement>`, passé à Compose avec `--env-file` et synchronisé avec les GitHub Environments `development`, `test` et `production` (`scripts/env.ps1`).
+- **Seule la configuration change d'une machine à l'autre** : le fichier `.env.<environnement>`, passé à Compose avec `--env-file` dont les valeurs de référence sont dans les GitHub Environments `development`, `test` et `production`.
 - **Kubernetes et les services managés sont écartés** tant que l'application tient sur une machine et n'a pas besoin de mise à l'échelle.
 
 ### Conséquences
@@ -490,7 +490,7 @@ Ces choix s'accompagnent des mesures suivantes sur les entrées et les sorties.
 
 - **Clé d'API (dev)** : obligatoire sur toutes les routes métier (`/predict` et les suivantes), via l'en-tête `X-API-Key`. Elle est comparée en temps constant (`secrets.compare_digest`) aux clés autorisées. Une clé absente ou inconnue donne une réponse 401 sans détail.
 - **Jeton OAuth2 (prod)** : obligatoire sur les mêmes routes, via l'en-tête `Authorization: Bearer <jeton>`. L'API vérifie la signature du jeton avec les clés publiques du fournisseur d'identité (JWKS), ainsi que l'émetteur (`iss`), l'audience (`aud`), l'expiration (`exp`) et le périmètre requis (par exemple `predict`). Jeton absent, invalide ou expiré : 401. Périmètre insuffisant : 403. Les clients sont des machines, donc le flux OAuth2 utilisé est `client_credentials`.
-- **Routes publiques** : `/health` et `/health/ready` restent sans authentification dans les deux modes, car Docker et le reverse proxy s'en servent pour vérifier l'état du service. `/metrics` aussi, pour Prometheus (ADR-0011) : elle ne contient que des compteurs, et le reverse proxy ne l'expose pas sur Internet. Le flux temps réel `/stream/express` (ADR-0012) exige la clé, comme `/predict`.
+- **Routes publiques** : `/health` et `/health/ready` restent sans authentification dans les deux modes, car Docker et le reverse proxy s'en servent pour vérifier l'état du service. `/metrics` aussi, pour Prometheus (ADR-0011) : elle ne contient que des compteurs, et le reverse proxy ne l'expose pas sur Internet. L'interface du logisticien (ADR-0012) est un service à part, qui n'écoute que sur la machine.
 - **HTTPS** : sur le VPS, le reverse proxy (Caddy ou Traefik, ADR-0003) porte le certificat (Let's Encrypt) et redirige HTTP vers HTTPS. Le port de l'API n'est plus publié directement : seul le proxy est joignable. En local, HTTP sur `127.0.0.1` reste acceptable.
 - **Validation stricte** :
   - un schéma Pydantic dédié à l'API, distinct de l'entité du domaine `OrderEntity`, qui reste une dataclass sans dépendance à FastAPI ;
@@ -547,7 +547,7 @@ En dev, les commandes sont en mémoire par défaut (ADR-0001) : l'option A ne co
   - `.env` jamais versionné (déjà exclu par `.gitignore`) ni copié dans les images (`.dockerignore` à créer, ADR-0003) ;
   - sur le VPS, fichier lisible par son seul propriétaire (`chmod 600`) ;
   - mots de passe différents par environnement, changés en cas de fuite.
-  - sur GitHub, les valeurs sensibles sont des **secrets** d'Environment (chiffrés, jamais relisibles) et le reste des variables ; `scripts/env.ps1` fait le partage et supprime toute copie restée en variable (README, « Variables d'environnement Docker »).
+  - sur GitHub, les valeurs sensibles sont des **secrets** d'Environment (chiffrés, jamais relisibles) et le reste des variables (README, « Variables d'environnement Docker »).
 - **Chiffrement en transit** : HTTPS pour l'API (partie « Entrées et sorties de l'API »). Les échanges avec MongoDB et MLflow restent sur le réseau Docker interne de la machine, ou passent par le tunnel SSH.
 - **Sauvegardes** : celles du MongoDB des analystes, à vérifier (sinon un `mongodump` quotidien), l'export de la base d'Airflow (`pg_dump`) et l'archive du volume `app_data` (modèle et runs MLflow), stockés hors du VPS, avec un test de restauration régulier.
 - **Génération de données synthétiques** : interdite quand `APP_ENV=prod`, ou soumise à une confirmation explicite.
@@ -864,7 +864,7 @@ Il faut savoir, sans lire les logs : si l'API répond, si elle répond vite et s
 | Erreurs de `/predict` | `livraison_http_requests_total` par route, méthode et statut | `TauxErreursEleve` au-delà de 5 % de 5xx pendant 10 minutes |
 | Latence de `/predict` | `livraison_http_request_duration_seconds_sum` / `_count` | `PredictionLente` au-delà de 500 ms en moyenne pendant 10 minutes |
 | Comportement du modèle | `livraison_predictions_total` par `model_version` et décision ; règle `livraison:part_eligibles:1h` | `PartEligiblesAnormale` si la part de commandes éligibles sort de 20-90 % pendant 1 heure |
-| Abonnés au flux temps réel | `livraison_express_subscribers` | aucune |
+| Flux temps réel (ADR-0012) | `livraison_express_publications_total` par résultat (`ok`, `error`) | `PublicationExpressEnEchec` dès qu'une publication échoue pendant 5 minutes |
 | Entraînement | MLflow (métriques de chaque run, comparaison au champion) | aucune |
 | Orchestration | Interface d'Airflow, deux relances automatiques par tâche (ADR-0010) | aucune |
 
@@ -896,48 +896,59 @@ Raisons :
 
 **Status :** Accepté
 **Date :** 05/12/2026
+**Révision :** 06/12/2026. RabbitMQ (cours #6, Publisher / Consumer avec Pika) remplace le flux Server-Sent Events en mémoire de la première version.
 
 ### Contexte
 
-Un logisticien veut être prévenu **au moment où** une commande arrive et qu'elle est éligible à la livraison express, pour organiser l'enlèvement. Aujourd'hui, seul le client qui appelle `/predict` connaît la décision.
+Un logisticien prépare les livraisons express de la journée. Il veut voir arriver **au moment où** le modèle la juge éligible chaque commande à préparer, et ne pas en perdre une seule, même si son interface est fermée ou redémarre. Aujourd'hui, seul le client qui appelle `/predict` connaît la décision.
 
-Contraintes : une seule machine (ADR-0003), pas de bus de messages, et l'accès doit rester protégé par la clé d'API (ADR-0007).
+Contraintes : une seule machine (ADR-0003), l'API ne stocke rien (ADR-0001), et le cours #6 met en place le streaming avec RabbitMQ et le module Python Pika.
 
 ### Options considérées
 
 | Option | Avantage | Inconvénient |
 |---|---|---|
-| A. Le logisticien interroge l'API régulièrement (polling) | Simple | Retard égal à l'intervalle, requêtes inutiles, et il faudrait stocker les décisions (ADR-0001 : l'API ne stocke rien) |
-| B. Server-Sent Events (SSE) : une connexion HTTP ouverte où l'API pousse chaque événement | Standard HTTP, sens unique serveur → client (notre besoin exact), traverse les proxys, fonctionne avec `curl` et un navigateur | Un abonné ne reçoit que les événements du processus de l'API |
-| C. WebSocket | Bidirectionnel | Le sens client → serveur est inutile ici ; protocole et authentification plus lourds |
-| D. Webhook : l'API appelle une URL du logisticien | Rien à garder ouvert côté logisticien | Il doit exposer un serveur ; relances et sécurité de l'appel sortant à gérer |
-| E. Bus de messages (Kafka, RabbitMQ, Redis) | Plusieurs instances, rejeu des messages | Un service de plus, surdimensionné pour une machine |
+| A. Le logisticien interroge l'API régulièrement (polling) | Simple | Il faudrait stocker les décisions (ADR-0001 : l'API ne stocke rien) ; retard égal à l'intervalle |
+| B. Server-Sent Events depuis l'API (première version) | Aucun service à ajouter | Les événements vivent dans la mémoire de l'API : un logisticien déconnecté perd les commandes passées entre-temps, et un redémarrage de l'API vide tout |
+| C. **RabbitMQ**, Publisher / Consumer (cours #6) | Les messages restent dans une file durable jusqu'à ce qu'ils soient traités. L'API et l'interface du logisticien sont découplées : l'une peut tourner sans l'autre | Un service de plus (RabbitMQ) |
+| D. Kafka | Rejeu de l'historique, très gros débits | Surdimensionné pour quelques commandes par minute ; plus lourd à exploiter |
+| E. Webhook : l'API appelle une URL du logisticien | Rien à garder ouvert | Le logisticien doit exposer un serveur ; relances à gérer côté API |
 
 ### Décision
 
-**Option B : `GET /stream/express` diffuse en Server-Sent Events chaque commande jugée éligible par `/predict`.**
+**Option C : RabbitMQ. L'API publie chaque commande express dans la file `commandes_express` ; l'interface du logisticien la consomme.**
 
-- **Protégé par la clé d'API** (`X-API-Key`), comme `/predict` : sans clé valide, 401.
-- **Un événement `express` par commande éligible**, avec `order_id`, `delivery_zone`, `probability`, `model_version` et `prediction_timestamp`. L'API génère un `order_id` quand le client n'en envoie pas, pour que la notification désigne toujours une commande.
-- **Commentaire `keep-alive` toutes les 15 secondes**, pour que la connexion ne soit pas coupée par un proxy inactif.
-- **Une page pour le logisticien**, `GET /logisticien` : il saisit sa clé, la page se connecte au flux et affiche chaque commande dès son arrivée, avec une notification du navigateur s'il l'autorise. Elle utilise `fetch` et non `EventSource`, qui ne peut pas envoyer l'en-tête `X-API-Key`.
+```mermaid
+flowchart LR
+    C[Client] -->|POST /predict| API["API<br/>publieur"]
+    API -->|"commande éligible<br/>(AMQP, Pika)"| Q[("RabbitMQ<br/>file commandes_express<br/>durable, quorum")]
+    Q -->|livraison| L["Interface du logisticien<br/>consommateur"]
+    L -->|"acquittement quand<br/>la commande est préparée"| Q
+```
+
+- **Publieur** (`RabbitMqExpressPublisher`, derrière l'interface `ExpressPublisherInterface`) : `/predict` publie un message JSON pour chaque commande éligible, avec `order_id`, `delivery_zone`, `distance_km`, `weight_kg`, `probability`, `model_version` et `prediction_timestamp`. Message persistant, avec accusé de réception de RabbitMQ. L'API génère un `order_id` quand le client n'en envoie pas.
+- **File** : `commandes_express`, durable et de type quorum, comme dans le cours.
+- **Consommateur** (`ExpressOrderConsumer`, commande `python -m app logisticien`, service `logisticien` des composes) : il lit la file et affiche les commandes à préparer sur une page web (`http://127.0.0.1:8090`). **Un message n'est acquitté que lorsque le logisticien clique « Préparée ».** C'est la seule différence avec le code du cours (`auto_ack=True`), et elle est voulue : tant qu'une commande n'est pas préparée, elle reste dans RabbitMQ, et elle revient si l'interface redémarre.
+- **Message illisible** : rejeté sans être remis en file, pour ne pas boucler dessus.
+- **Échec de publication** : la prédiction est quand même renvoyée au client ; l'échec est journalisé et compté (`livraison_express_publications_total{result="error"}`, alerte `PublicationExpressEnEchec`, ADR-0011).
 
 Raisons :
 
-- **Le besoin va dans un seul sens**, du serveur vers le logisticien : c'est exactement ce que fait SSE, sans protocole supplémentaire.
-- **Aucun service à ajouter** : `ExpressNotifier` (`api/express_notifier.py`) garde une file par abonné dans le processus de l'API.
-- **Utilisable sans outil** : `curl -N -H "X-API-Key: …" …/stream/express` suffit pour un système, la page pour une personne.
+- **Aucune commande perdue** : la file durable garde les commandes tant que le logisticien ne les a pas préparées, ce que ne permettait pas le flux en mémoire de la première version.
+- **Découplage** : l'API ne sait pas qui consomme ; on peut ajouter un autre consommateur (tableau de bord, transporteur) sans la modifier.
+- **C'est l'outil du cours**, avec le module Pika et le schéma Publisher / Consumer présentés.
 
 ### Conséquences
 
-- **Un abonné trop lent perd ses plus anciennes notifications** (file de 100 événements), plutôt que de ralentir `/predict`.
-- **Pas de rejeu** : un logisticien déconnecté ne reçoit pas les commandes passées pendant son absence.
-- **Un seul processus** : avec plusieurs workers ou plusieurs conteneurs d'API, chaque abonné ne verrait que les commandes de son processus. C'est le cas aujourd'hui (un worker, un conteneur).
-- **Le nombre d'abonnés connectés** est suivi par `livraison_express_subscribers` (ADR-0011).
-- **Derrière le reverse proxy du VPS**, désactiver la mise en tampon sur cette route (l'API envoie déjà `X-Accel-Buffering: no`).
+- **Deux services de plus dans chaque compose** : `rabbitmq` (image `rabbitmq:4.4.1-management`, interface de gestion sur `127.0.0.1:15672`) et `logisticien` (image de l'application). Nom d'hôte fixe pour RabbitMQ, qui range ses données par nom de nœud ; volume `rabbitmq_data`.
+- **Configuration** : `RABBITMQ_URL` pour l'API et le logisticien ; `RABBITMQ_PASSWORD` en secret en test et en prod. Sans `RABBITMQ_URL`, l'API ne publie rien.
+- **Une connexion Pika protégée par un verrou** dans l'API, car la connexion bloquante de Pika ne se partage pas entre threads ; une nouvelle tentative si RabbitMQ l'a fermée.
+- **`BlockingConnection` est dépréciée par Pika 1.5**, au profit de `pika.Connection`, sûre entre threads. Elle reste celle du cours et fonctionne jusqu'à Pika 2.0.
+- **L'interface du logisticien n'a pas d'authentification** : elle n'écoute que sur la machine (`127.0.0.1:8090`), comme les autres interfaces internes (ADR-0007).
+- **Tests** : publieur, consommateur et interface testés unitairement ; en CI, un RabbitMQ jetable vérifie le trajet complet : publication, réception, acquittement à la préparation, file vide ensuite.
 
 ### Points restant ouverts
 
-- **Plusieurs instances d'API** : passer par un bus de messages (Redis Pub/Sub, NATS) quand l'API sera répliquée.
-- **Filtrer par zone de livraison**, pour qu'un logisticien ne reçoive que les commandes de son secteur.
-- **Rejeu** des notifications manquées, si le besoin apparaît.
+- **Plusieurs logisticiens** : une file par secteur (échange `topic` routé par `delivery_zone`), pour que chacun ne voie que ses commandes.
+- **Authentification de l'interface** du logisticien si elle doit être ouverte au-delà de la machine.
+- **Passage à `pika.Connection`** avant Pika 2.0.
