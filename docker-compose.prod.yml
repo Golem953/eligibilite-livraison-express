@@ -36,6 +36,12 @@ x-hardening: &hardening
     - ALL
   security_opt:
     - no-new-privileges:true
+  # Rotation des logs (RGPD.md) : 5 fichiers de 10 Mo au plus par conteneur.
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
 
 # Réglages communs aux services qui exécutent l'application.
 x-app: &app
@@ -51,6 +57,10 @@ x-app: &app
     CANARY_MODEL_PATH: /data/artifacts/canary/express_delivery_model.joblib
     RANDOM_SEED: ${RANDOM_SEED:-42}
     LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    # Clés acceptées par /predict (ADR-0007).
+    API_KEYS: ${API_KEYS:?API_KEYS manquant}
+    # Flux temps réel (ADR-0012). Mot de passe en lettres et chiffres : il est dans une URL.
+    RABBITMQ_URL: amqp://livraison:${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD manquant}@rabbitmq:5672/%2F
     MODEL_PATH: /data/artifacts/express_delivery_model.joblib
     MLFLOW_TRACKING_URI: /data/mlruns
     MLFLOW_ALLOW_FILE_STORE: "true"
@@ -170,6 +180,57 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  # Flux temps réel (ADR-0012) : l'API publie chaque commande express dans la file
+  # commandes_express. Nom d'hôte fixe : RabbitMQ range ses données par nom de nœud, qui
+  # changerait à chaque recréation du conteneur. Interface de gestion sur la machine seulement.
+  rabbitmq:
+    image: rabbitmq:4.4.1-management@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: livraison
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD manquant}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    ports:
+      - "127.0.0.1:${RABBITMQ_UI_PORT:-15672}:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      start_period: 30s
+      retries: 10
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  # Interface du logisticien (ADR-0012) : consomme commandes_express et affiche les
+  # livraisons à préparer. Une commande quitte la file quand elle est marquée préparée.
+  logisticien:
+    <<: *app
+    command: ["python", "-m", "app", "logisticien", "--host", "0.0.0.0", "--port", "8090"]
+    ports:
+      - "127.0.0.1:${LOGISTICIEN_PORT:-8090}:8090"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Monitoring (ADR-0011) : collecte /metrics de l'API et évalue monitoring/alerts.yml.
+  # Interface réservée à l'équipe, sur la machine seulement (tunnel SSH, ADR-0007).
+  prometheus:
+    <<: *hardening
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./monitoring:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    restart: unless-stopped
+
   # --- Airflow (ADR-0010) ---
   airflow-postgres:
     image: postgres:17.11-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
@@ -251,5 +312,7 @@ services:
 
 volumes:
   app_data:
+  rabbitmq_data:
+  prometheus_data:
   airflow_db:
   airflow_logs:

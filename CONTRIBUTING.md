@@ -119,6 +119,26 @@ Pour corriger la production sans embarquer ce qui attend dans `dev`.
 
 ## CI/CD
 
+Du poste du développeur à la production :
+
+```mermaid
+flowchart TB
+    DEV["Poste du développeur<br/>docker-compose.dev.yml"] -->|push feat/*| PRD["PR feat/* → dev"]
+    PRD -->|"CI : Ruff, pytest + MongoDB, DAG Airflow"| D[dev]
+    D -->|bouton Release| R[release/x.y.z]
+    R -->|"déployée à la main sur la machine de test<br/>docker-compose.test.yml"| TEST[Validation en test]
+    R --> PRM["PR release/x.y.z → main"]
+    TEST -.-> PRM
+    PRM -->|"CI + build de l'image prod<br/>+ contrôle d'origine"| M[main]
+    H["hotfix/x.y.z depuis main"] -->|PR + CI| M
+    M -->|"CD : CI complète, build, push"| G[("ghcr.io<br/>x.y.z · x.y · latest · sha")]
+    M -->|CD| T["tag vx.y.z<br/>release GitHub"]
+    M -.->|"CD, après un hotfix : PR de report"| D
+    G -->|"APP_VERSION dans .env.prod<br/>docker compose up -d"| P["Machine de prod<br/>docker-compose.prod.yml"]
+```
+
+Les contrôles, la construction et la publication de l'image sont automatiques (GitHub Actions). Les fusions de PR, le bouton Release et les déploiements sur les machines de test et de prod se font à la main (ADR-0003).
+
 Quatre workflows GitHub Actions, dans `.github/workflows/` :
 
 | Workflow | Déclenchement | Étapes |
@@ -219,7 +239,7 @@ Le DAG `retrain_express_model` (`airflow/dags/`) tourne chaque nuit à 2 h. Il n
 
 ### Règles pour les fichiers `.env.<environnement>`
 
-- Récupérez `.env.dev`, `.env.test` ou `.env.prod` depuis les GitHub Environments du dépôt : `.\scripts\env.ps1 pull <development|test|production>` (voir README, « Variables d'environnement Docker »). Les modèles `.env.*.example` documentent chaque clé ; après une modification d'un fichier local, renvoyez-le avec `.\scripts\env.ps1 push <development|test|production>`.
+- Créez `.env.test` ou `.env.prod` en copiant le modèle `.env.*.example`, qui documente chaque clé, et remplissez-le avec les valeurs des GitHub Environments du dépôt (voir README, « Variables d'environnement Docker »). Une nouvelle clé s'ajoute à la fois au modèle et à l'Environment GitHub : en secret si elle est sensible, en variable sinon.
 - Ne laissez aucune clé vide : l'application refuse une valeur vide pour un nombre.
 - Ces fichiers sont lus par Compose, pas par l'application. Ne mettez pas `APP_ENV` dans le fichier `.env` lu par l'application : elle refuse les clés qu'elle ne connaît pas.
 - Les fichiers `.env.*` sont exclus de git (sauf `.env.example` et les modèles `.env.*.example`), car ceux de test et de prod contiennent des secrets.

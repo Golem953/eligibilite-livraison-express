@@ -1,0 +1,63 @@
+# Règles d'alerte du système (ADR-0011) : santé de l'API et comportement du modèle.
+# Elles s'affichent dans l'interface de Prometheus (onglet Alerts). L'envoi par e-mail
+# ou par messagerie demandera un Alertmanager, au passage sur le VPS.
+groups:
+  - name: api
+    rules:
+      - alert: ApiInjoignable
+        expr: up{job="api"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Prometheus n'arrive plus à joindre l'API depuis 2 minutes."
+
+      - alert: ModeleNonCharge
+        expr: livraison_model_loaded == 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "L'API tourne sans modèle : /predict répond 503."
+
+      - alert: TauxErreursEleve
+        expr: |
+          sum(rate(livraison_http_requests_total{route="/predict",status=~"5.."}[5m]))
+            / sum(rate(livraison_http_requests_total{route="/predict"}[5m])) > 0.05
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Plus de 5 % des appels à /predict échouent (erreur 5xx)."
+
+      - alert: PredictionLente
+        expr: |
+          rate(livraison_http_request_duration_seconds_sum{route="/predict"}[5m])
+            / rate(livraison_http_request_duration_seconds_count{route="/predict"}[5m]) > 0.5
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "/predict met en moyenne plus de 500 ms à répondre."
+
+  - name: streaming
+    rules:
+      - alert: PublicationExpressEnEchec
+        expr: increase(livraison_express_publications_total{result="error"}[5m]) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Des commandes express ne sont plus publiées dans RabbitMQ : le logisticien ne les voit pas (ADR-0012)."
+
+  - name: modele
+    rules:
+      # Part de commandes jugées éligibles, par version du modèle. Une part qui s'écarte
+      # beaucoup de l'habitude signale une dérive des données ou un mauvais modèle ; pendant
+      # un canary (ADR-0005), comparer cette part entre les deux versions.
+      - record: livraison:part_eligibles:1h
+        expr: |
+          sum by (model_version) (rate(livraison_predictions_total{decision="oui"}[1h]))
+            / sum by (model_version) (rate(livraison_predictions_total[1h]))
+
+      - alert: PartEligiblesAnormale
+        expr: livraison:part_eligibles:1h < 0.2 or livraison:part_eligibles:1h > 0.9
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "Le modèle {{ $labels.model_version }} juge éligibles {{ $value | humanizePercentage }} des commandes depuis une heure."

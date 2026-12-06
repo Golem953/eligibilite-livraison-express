@@ -12,7 +12,7 @@
 
 | Usage | Entrée | Résultat | Point d'entrée |
 |---|---|---|---|
-| Entraînement | commandes synthétiques + labels | pipeline, métriques et artefacts | `python -m livraison_express train` |
+| Entraînement | commandes labellisées (MongoDB des analystes, ou synthétiques en dev) | pipeline, métriques et artefacts | `python -m app train`, lancé chaque nuit par Airflow |
 | Prédiction | une commande JSON | probabilité, décision oui/non, version et horodatage | API `POST /predict` ou CLI |
 
 Le principe essentiel est la séparation entre **entraîner** et **servir** : l'API ne réentraîne pas le modèle lorsqu'elle démarre ; elle charge un modèle produit par un job d'entraînement.
@@ -27,6 +27,65 @@ flowchart LR
     F -->|oui| G[Éligible]
     F -->|non| H[Non éligible]
 ```
+
+### Composants déployés
+
+Les composants de la prod (`docker-compose.prod.yml`) et ceux avec lesquels elle échange. Le détail de chaque choix est dans [ADR.md](ADR.md).
+
+```mermaid
+flowchart LR
+    subgraph SI["SI de l'entreprise (externe)"]
+        ERP[ERP]
+        MONGO[("MongoDB des analystes<br/>commandes + label")]
+        LAB["Labelliseur simulé<br/>etl_simulator MODE=label"]
+        ERP -->|commandes, sens unique| MONGO
+        LAB -->|express_eligible| MONGO
+    end
+
+    subgraph PROD["Machine de prod : docker-compose.prod.yml"]
+        AF["Airflow<br/>DAG retrain_express_model<br/>chaque nuit"]
+        AFDB[("PostgreSQL<br/>métadonnées Airflow")]
+        PX["docker-proxy"]
+        TRAIN["train<br/>image de l'application"]
+        VOL[("volume app_data<br/>modèle .joblib + runs MLflow")]
+        MLF["MLflow UI"]
+        API["API FastAPI<br/>/predict · /metrics · /health"]
+        PROM["Prometheus<br/>règles d'alerte"]
+        AF --- AFDB
+        AF -->|lance, puis redémarre l'API si promu| PX
+        PX --> TRAIN
+        PX --> API
+        TRAIN -->|lecture seule| MONGO
+        TRAIN -->|challenger promu s'il bat le champion| VOL
+        MLF --> VOL
+        API -->|charge le modèle au démarrage| VOL
+        PROM -->|collecte /metrics| API
+        RMQ[("RabbitMQ<br/>file commandes_express")]
+        LOGI["Interface du logisticien<br/>:8090"]
+        API -->|publie les commandes express| RMQ
+        RMQ -->|consommées jusqu'à préparation| LOGI
+    end
+
+    GHCR[("GitHub Container Registry<br/>image APP_VERSION")]
+    CLIENT["Client<br/>en-tête X-API-Key"]
+
+    GHCR -.->|docker compose up| API
+    GHCR -.-> TRAIN
+    CLIENT -->|POST /predict| API
+```
+
+| Composant | Rôle | Décision |
+|---|---|---|
+| MongoDB des analystes | Seule source des commandes labellisées, alimentée par l'ERP dans un seul sens. Lue en lecture seule | ADR-0001, ADR-0006, ADR-0009 |
+| Labelliseur simulé | Joue le résultat réel des livraisons, que l'ERP simulé n'envoie pas | ADR-0009 |
+| Airflow, `train` | Réentraînement nocturne par lot ; le nouveau modèle ne remplace le champion que s'il fait mieux | ADR-0008, ADR-0010 |
+| Volume `app_data`, MLflow | Modèle servi et historique des entraînements | ADR-0002 |
+| API | Prédiction (clé d'API, validation stricte, canary 90/10), publication des commandes express, métriques | ADR-0005, ADR-0007, ADR-0011 |
+| RabbitMQ, interface du logisticien | Flux temps réel : chaque commande express reste dans la file jusqu'à ce que le logisticien l'ait préparée | ADR-0012 |
+| Prometheus | Collecte des métriques et alertes sur l'API et le modèle | ADR-0011 |
+| GitHub Container Registry | Images publiées par la CD | ADR-0003 |
+
+En dev, `docker-compose.dev.yml` lance l'API et MLflow, avec des commandes synthétiques en mémoire, ou un MongoDB et un ETL simulés (profil `etl`), et Prometheus (profil `monitoring`). En test, `docker-compose.test.yml` reproduit la prod avec un MongoDB de test alimenté par l'ETL simulé.
 
 ---
 
@@ -374,7 +433,8 @@ Le chargement au démarrage évite de relire le fichier à chaque requête. Il n
 |---|---:|---|---|
 | `/health` | GET | processus vivant | normalement 200 |
 | `/health/ready` | GET | modèle disponible | 503 si absent |
-| `/predict` | POST | prédire une commande | 503 si modèle absent |
+| `/predict` | POST | prédire une commande (en-tête `X-API-Key` obligatoire) | 401 sans clé valide, 422 si commande invalide, 503 si modèle absent |
+| `/metrics` | GET | métriques Prometheus (ADR-0011) | — |
 
 Exemple de requête :
 
@@ -459,6 +519,9 @@ L'entraînement est une commande CLI plutôt qu'un endpoint public : il consomme
 MODEL_PATH=notebooks/artifacts/express_delivery_model.joblib
 MODEL_THRESHOLD=0.5
 MODEL_VERSION=1.0.0
+API_KEYS=<clés séparées par des virgules>
+TRAINING_SOURCE_URL=memory://
+CANARY_PERCENT=0
 LOG_LEVEL=INFO
 ```
 
@@ -525,22 +588,21 @@ Les colonnes sont définies une fois dans `order_feature.py`. La conversion comm
 
 ## 18. Limites et trajectoire de production
 
-La version lite est pédagogique. Ses limites sont :
+Ce qui est en place : source MongoDB, réentraînement orchestré par Airflow avec comparaison challenger contre champion, canary du modèle, clé d'API et validation stricte, monitoring Prometheus, notifications temps réel, CI/CD vers GitHub Container Registry. Les limites restantes, chacune suivie dans un ADR :
 
-1. les commandes en mémoire sont perdues au redémarrage ;
-2. le modèle est local, sans rollback ;
-3. le contrat HTTP est minimal ;
-4. authentification, autorisation et rate limiting ne sont pas traités ;
-5. supervision et dérive des données restent à construire ;
-6. la version du modèle est une métadonnée, pas encore une vraie résolution de versions.
+1. le modèle servi est un fichier, sans Model Registry ; la version vient de la configuration (ADR-0002) ;
+2. le déploiement sur la machine de prod reste manuel : la CD publie l'image sans la déployer (ADR-0003) ;
+3. pas encore d'OAuth2, de HTTPS ni de limite de débit : ils arriveront avec le reverse proxy du VPS (ADR-0007) ;
+4. les alertes s'affichent dans Prometheus sans être envoyées, et la dérive n'est suivie que par la part de commandes éligibles (ADR-0011) ;
+5. l'interface du logisticien n'a pas d'authentification et ne gère qu'une file pour tous les secteurs (ADR-0012) ;
+6. l'API n'enregistre pas ses prédictions : pas d'audit ni de mesure de la qualité sur le trafic réel (ADR-0001).
 
 ```mermaid
 flowchart LR
-    A[Version lite] --> B[Repository persistant]
-    B --> C[Model registry]
-    C --> D[Historique des prédictions]
-    D --> E[Monitoring et alertes]
-    E --> F[Déploiement reproductible]
+    A[Aujourd'hui<br/>une machine] --> B[VPS<br/>reverse proxy, HTTPS, OAuth2]
+    B --> C[Déploiement automatique<br/>par la CD]
+    C --> D[Alertmanager, Grafana]
+    D --> E[Model Registry<br/>historique des prédictions]
 ```
 
 Chaque étape doit être motivée par un besoin, testée par un contrat et documentée par une décision d'architecture.
