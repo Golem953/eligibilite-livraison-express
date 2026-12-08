@@ -10,16 +10,18 @@ Mémoire estimée de chaque conteneur de `docker-compose.prod.yml`, en fonctionn
 |---|---|---|
 | `api` | 0,3 Go | modèle scikit-learn chargé en mémoire ; × 2 pendant un canary (ADR-0005) |
 | `mlflow` | 0,3 Go | interface seulement |
-| `prometheus` | 0,2 Go | 15 jours de rétention (ADR-0011) |
-| `rabbitmq`, `logisticien` | 0,3 Go | flux des commandes express (ADR-0012) |
+| `prometheus` | 0,2 Go | 15 jours de rétention (ADR-0008) |
+| `rabbitmq`, `logisticien` | 0,3 Go | flux des commandes express (ADR-0015) |
+| `elasticsearch`, `logstash`, `kibana` | ≈ 2 Go | logs (ADR-0010) ; tas Java limité à 512 Mo et 256 Mo |
+| `jaeger` | 0,2 Go | traces en mémoire (ADR-0009) |
 | Airflow : `airflow-apiserver`, `airflow-scheduler`, `airflow-dag-processor` | 2 à 2,5 Go | le plus gros poste |
 | `airflow-postgres`, `docker-proxy` | 0,2 Go | |
 | `train`, la nuit seulement | 0,5 à 1 Go | données d'entraînement chargées en mémoire |
-| **Total** | **≈ 4,5 à 5 Go** | |
+| **Total** | **≈ 7 à 7,5 Go** | |
 
 Le MongoDB des analystes n'est pas compté : il appartient aux analystes et tourne déjà (ADR-0006).
 
-**Dimensionnement retenu : 4 vCPU, 8 Go de mémoire, 80 Go de disque.** La marge couvre les pics (entraînement pendant un canary) et le système. Avec 4 Go, Airflow et l'entraînement se gêneraient.
+**Dimensionnement retenu : 4 vCPU, 16 Go de mémoire, 160 Go de disque.** Avec la stack ELK, 8 Go ne laissent plus de marge pour les pics (entraînement pendant un canary) ni pour le système. Le disque grossit avec les index de logs (15 jours de rétention).
 
 ## 2. Coût mensuel par hébergement
 
@@ -35,13 +37,13 @@ Le MongoDB des analystes n'est pas compté : il appartient aux analystes et tour
 
 | Poste | Coût mensuel |
 |---|---|
-| VPS 4 vCPU / 8 Go / 80 Go (Hetzner, OVHcloud, Scaleway : de 7 à 30 € selon l'hébergeur) | ≈ 10 € |
-| Sauvegardes automatiques du VPS (≈ 20 % du prix du VPS) | ≈ 2 € |
+| VPS 4 vCPU / 16 Go / 160 Go (Hetzner, OVHcloud, Scaleway : de 15 à 60 € selon l'hébergeur) | ≈ 20 € |
+| Sauvegardes automatiques du VPS (≈ 20 % du prix du VPS) | ≈ 4 € |
 | Copie des sauvegardes hors du VPS (stockage objet, quelques Go, ADR-0007) | ≈ 1 € |
 | Nom de domaine (≈ 10 € par an) | ≈ 1 € |
 | Certificat HTTPS (Let's Encrypt) | 0 € |
 | GitHub (dépôt public) | 0 € |
-| **Total** | **≈ 14 € par mois, ≈ 170 € par an** |
+| **Total** | **≈ 26 € par mois, ≈ 310 € par an** |
 
 Si le dépôt devient privé : GitHub Free inclut 2 000 minutes d'Actions par mois et 500 Mo de stockage de paquets ; la CI actuelle (≈ 5 minutes par exécution) reste dans le gratuit jusqu'à environ 400 exécutions par mois.
 
@@ -61,7 +63,7 @@ L'écart vient presque entièrement d'Airflow managé : c'est un argument de plu
 
 ## 3. Coût humain
 
-Le VPS n'est pas « gratuit » en temps : mises à jour du système et des images, surveillance des alertes (ADR-0011), vérification des sauvegardes.
+Le VPS n'est pas « gratuit » en temps : mises à jour du système et des images, surveillance des alertes (ADR-0008), vérification des sauvegardes.
 
 | Tâche | Temps estimé |
 |---|---|
@@ -70,12 +72,12 @@ Le VPS n'est pas « gratuit » en temps : mises à jour du système et des image
 | Test de restauration des sauvegardes | 1 h par trimestre |
 | **Total** | **≈ 2 à 3 h par mois** |
 
-Le cloud managé réduit ce temps (pas de système à mettre à jour), mais pas assez pour compenser ≈ 420 € par mois sur un projet de cette taille.
+Le cloud managé réduit ce temps (pas de système à mettre à jour), mais pas assez pour compenser ≈ 410 € par mois sur un projet de cette taille.
 
 ## 4. Synthèse
 
 | Hébergement | Coût par an | Pour quand |
 |---|---|---|
 | Local | 0 € | démonstrations, aujourd'hui |
-| VPS européen | ≈ 170 € + 2 à 3 h par mois | dès que l'API doit être joignable depuis Internet |
+| VPS européen | ≈ 310 € + 2 à 3 h par mois | dès que l'API doit être joignable depuis Internet |
 | Cloud managé | ≈ 5 200 € | si la charge dépasse une machine ou si l'équipe ne peut pas exploiter de serveur |

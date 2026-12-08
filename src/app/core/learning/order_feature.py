@@ -49,9 +49,6 @@ def orders_to_dataframe(orders: Iterable[OrderEntity]) -> pd.DataFrame:
     frontière avec la couche d'apprentissage.
     """
     return pd.DataFrame(
-        [
-            {feature: getattr(order, feature) for feature in FEATURE_COLUMNS}
-            for order in orders
-        ],
+        [{feature: getattr(order, feature) for feature in FEATURE_COLUMNS} for order in orders],
         columns=FEATURE_COLUMNS,
     )

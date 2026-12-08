@@ -31,6 +31,7 @@ from pathlib import Path
 from .config import Settings
 from .core.core import configure_logging
 from .domain.entities.order_entity import OrderEntity
+from .infrastructure.implementation.tracing import configure_tracing, shutdown_tracing
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +89,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # La configuration est lue une seule fois, ici, puis transmise.
         settings = Settings()
-        configure_logging(settings)
+        # Nom du service dans les logs (ADR-0010) et les traces (ADR-0009).
+        service = {"serve": "api"}.get(args.command, args.command)
+        configure_logging(settings, service)
+        configure_tracing(service)
         if args.command == "serve":
             return _serve(args, settings)
         if args.command == "train":
@@ -117,7 +121,7 @@ def _serve(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def _logistician(args: argparse.Namespace, settings: Settings) -> int:
-    """Consomme la file des commandes express et sert la page du logisticien (ADR-0012)."""
+    """Consomme la file des commandes express et sert la page du logisticien (ADR-0015)."""
     import uvicorn
 
     from .logistician.app import create_logistician_app
@@ -140,7 +144,9 @@ def _train(settings: Settings) -> int:
     result = build_training_service(settings).run()
     logger.info("Entraînement terminé avec succès en %.2f s", time.perf_counter() - started_at)
     # Dernière ligne de la sortie, en JSON : l'orchestrateur la lit pour savoir si le
-    # modèle a changé et s'il faut redémarrer l'API (ADR-0010).
+    # modèle a changé et s'il faut redémarrer l'API (ADR-0014). Les traces partent avant,
+    # pour qu'aucun log de leur envoi ne s'écrive après elle.
+    shutdown_tracing()
     print(json.dumps(asdict(result)), flush=True)
     return 0
 

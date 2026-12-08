@@ -50,7 +50,9 @@ flowchart LR
         VOL[("volume app_data<br/>modèle .joblib + runs MLflow")]
         MLF["MLflow UI"]
         API["API FastAPI<br/>/predict · /metrics · /health"]
-        PROM["Prometheus<br/>règles d'alerte"]
+        PROM["Prometheus<br/>métriques, SLO, alertes"]
+        JAEGER["Jaeger<br/>traces"]
+        ELK["Logstash → Elasticsearch → Kibana<br/>logs JSON"]
         AF --- AFDB
         AF -->|lance, puis redémarre l'API si promu| PX
         PX --> TRAIN
@@ -60,6 +62,10 @@ flowchart LR
         MLF --> VOL
         API -->|charge le modèle au démarrage| VOL
         PROM -->|collecte /metrics| API
+        API -.->|traces OTLP| JAEGER
+        TRAIN -.->|traces OTLP| JAEGER
+        API -.->|logs JSON| ELK
+        TRAIN -.->|logs JSON| ELK
         RMQ[("RabbitMQ<br/>file commandes_express")]
         LOGI["Interface du logisticien<br/>:8090"]
         API -->|publie les commandes express| RMQ
@@ -76,13 +82,16 @@ flowchart LR
 
 | Composant | Rôle | Décision |
 |---|---|---|
-| MongoDB des analystes | Seule source des commandes labellisées, alimentée par l'ERP dans un seul sens. Lue en lecture seule | ADR-0001, ADR-0006, ADR-0009 |
-| Labelliseur simulé | Joue le résultat réel des livraisons, que l'ERP simulé n'envoie pas | ADR-0009 |
-| Airflow, `train` | Réentraînement nocturne par lot ; le nouveau modèle ne remplace le champion que s'il fait mieux | ADR-0008, ADR-0010 |
+| MongoDB des analystes | Seule source des commandes labellisées, alimentée par l'ERP dans un seul sens. Lue en lecture seule | ADR-0001, ADR-0006, ADR-0013 |
+| Labelliseur simulé | Joue le résultat réel des livraisons, que l'ERP simulé n'envoie pas | ADR-0013 |
+| Airflow, `train` | Réentraînement nocturne par lot ; le nouveau modèle ne remplace le champion que s'il fait mieux | ADR-0012, ADR-0014 |
 | Volume `app_data`, MLflow | Modèle servi et historique des entraînements | ADR-0002 |
-| API | Prédiction (clé d'API, validation stricte, canary 90/10), publication des commandes express, métriques | ADR-0005, ADR-0007, ADR-0011 |
-| RabbitMQ, interface du logisticien | Flux temps réel : chaque commande express reste dans la file jusqu'à ce que le logisticien l'ait préparée | ADR-0012 |
-| Prometheus | Collecte des métriques et alertes sur l'API et le modèle | ADR-0011 |
+| API | Prédiction (clé d'API, validation stricte, canary 90/10), publication des commandes express, métriques | ADR-0005, ADR-0007, ADR-0008 |
+| RabbitMQ, interface du logisticien | Flux temps réel : chaque commande express reste dans la file jusqu'à ce que le logisticien l'ait préparée | ADR-0015 |
+| Prometheus | Métriques, SLO et alertes sur l'API et le modèle | ADR-0008 |
+| Jaeger | Traces de bout en bout, de `/predict` au logisticien, et des entraînements | ADR-0009 |
+| Logstash, Elasticsearch, Kibana | Logs JSON de tous les services de l'application, reliés aux traces par `trace_id` | ADR-0010 |
+| MLflow | Performance du modèle et dérive des données, à chaque entraînement | ADR-0002, ADR-0011 |
 | GitHub Container Registry | Images publiées par la CD | ADR-0003 |
 
 En dev, `docker-compose.dev.yml` lance l'API et MLflow, avec des commandes synthétiques en mémoire, ou un MongoDB et un ETL simulés (profil `etl`), et Prometheus (profil `monitoring`). En test, `docker-compose.test.yml` reproduit la prod avec un MongoDB de test alimenté par l'ETL simulé.
@@ -376,7 +385,7 @@ Les interfaces de `domain/interface/` décrivent seulement les opérations dont 
 
 | Interface | Méthodes | Implémentation lite | Limite |
 |---|---|---|---|
-| `OrderRepositoryInterface` | `save()`, `get()`, `get_training_data()` | dictionnaire en mémoire ; collection MongoDB des analystes (ADR-0009) | en mémoire : données perdues au redémarrage et non partagées |
+| `OrderRepositoryInterface` | `save()`, `get()`, `get_training_data()` | dictionnaire en mémoire ; collection MongoDB des analystes (ADR-0013) | en mémoire : données perdues au redémarrage et non partagées |
 | `ModelRepositoryInterface` | `save()`, `load()` | fichier local via Joblib | pas de registre complet ni de rollback |
 | `ExperimentTrackerInterface` | `log_run()` | MLflow | — |
 
@@ -421,7 +430,7 @@ build_training_service(settings)          commande train
   └─ TrainingService
 ```
 
-Le chargement au démarrage évite de relire le fichier à chaque requête. Il n'y a ni singleton ni état global : chaque point d'entrée crée sa configuration et ses objets, et les tests construisent les leurs. L'assemblage de l'entraînement importe MLflow à l'intérieur de la fonction : l'API ne le charge jamais (ADR-0008).
+Le chargement au démarrage évite de relire le fichier à chaque requête. Il n'y a ni singleton ni état global : chaque point d'entrée crée sa configuration et ses objets, et les tests construisent les leurs. L'assemblage de l'entraînement importe MLflow à l'intérieur de la fonction : l'API ne le charge jamais (ADR-0012).
 
 ---
 
@@ -434,7 +443,7 @@ Le chargement au démarrage évite de relire le fichier à chaque requête. Il n
 | `/health` | GET | processus vivant | normalement 200 |
 | `/health/ready` | GET | modèle disponible | 503 si absent |
 | `/predict` | POST | prédire une commande (en-tête `X-API-Key` obligatoire) | 401 sans clé valide, 422 si commande invalide, 503 si modèle absent |
-| `/metrics` | GET | métriques Prometheus (ADR-0011) | — |
+| `/metrics` | GET | métriques Prometheus (ADR-0008) | — |
 
 Exemple de requête :
 
@@ -593,8 +602,8 @@ Ce qui est en place : source MongoDB, réentraînement orchestré par Airflow av
 1. le modèle servi est un fichier, sans Model Registry ; la version vient de la configuration (ADR-0002) ;
 2. le déploiement sur la machine de prod reste manuel : la CD publie l'image sans la déployer (ADR-0003) ;
 3. pas encore d'OAuth2, de HTTPS ni de limite de débit : ils arriveront avec le reverse proxy du VPS (ADR-0007) ;
-4. les alertes s'affichent dans Prometheus sans être envoyées, et la dérive n'est suivie que par la part de commandes éligibles (ADR-0011) ;
-5. l'interface du logisticien n'a pas d'authentification et ne gère qu'une file pour tous les secteurs (ADR-0012) ;
+4. les alertes s'affichent dans Prometheus sans être envoyées ; la dérive des données (PSI) n'est visible que dans MLflow et dans les logs, sans alerte Prometheus (ADR-0008, ADR-0011) ;
+5. l'interface du logisticien n'a pas d'authentification et ne gère qu'une file pour tous les secteurs (ADR-0015) ;
 6. l'API n'enregistre pas ses prédictions : pas d'audit ni de mesure de la qualité sur le trafic réel (ADR-0001).
 
 ```mermaid

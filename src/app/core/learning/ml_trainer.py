@@ -6,6 +6,7 @@ from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_sc
 
 from ...domain.entities.order_entity import OrderEntity
 from ...domain.interface.experiment_tracker_interface import ExperimentTrackerInterface
+from .data_drift import STRONG_DRIFT, data_drift
 from .order_feature import FEATURE_COLUMNS
 from .train_test_splitter import TrainTestSplitter
 
@@ -46,6 +47,15 @@ class MLTrainer:
         logger.info("Début du fit du modèle (commandes=%d)", len(orders))
         X_train, X_test, y_train, y_test = self.splitter.split(orders, labels)
 
+        # Dérive des données (ADR-0011) : les commandes récentes ressemblent-elles encore
+        # à celles d'entraînement ? Enregistrée dans le run MLflow, avec les métriques.
+        drift = data_drift(X_train, X_test)
+        drifted = {name: psi for name, psi in drift.items() if psi > STRONG_DRIFT}
+        if drifted:
+            logger.warning(
+                "Dérive forte des données (PSI > %s) : %s", STRONG_DRIFT, _format(drifted)
+            )
+
         self.model_pipeline.fit(X_train, y_train)
         metrics = self._evaluate(self.model_pipeline, X_test, y_test)
         logger.info("Métriques calculées: %s", _format(metrics))
@@ -65,6 +75,8 @@ class MLTrainer:
             metrics={
                 **metrics,
                 **{f"champion_{name}": value for name, value in (champion_metrics or {}).items()},
+                **{f"drift_psi_{name}": psi for name, psi in drift.items()},
+                "drift_psi_max": max(drift.values()),
             },
             model=self.model_pipeline,
         )

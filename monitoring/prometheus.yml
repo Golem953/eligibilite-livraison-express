@@ -1,4 +1,4 @@
-# Collecte des métriques de l'API (ADR-0011). Prometheus interroge /metrics toutes les
+# Collecte des métriques de l'API (ADR-0008). Prometheus interroge /metrics toutes les
 # 15 secondes, sur le réseau Docker du compose, et évalue les règles d'alerte.
 global:
   scrape_interval: 15s

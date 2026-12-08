@@ -1,7 +1,7 @@
 """API HTTP de livraison express : prédiction, santé et métriques.
 
 Chaque commande éligible à l'express est aussi publiée dans RabbitMQ pour le logisticien
-(ADR-0012).
+(ADR-0015).
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from ..core.learning.canary_predict import CanaryPredict
 from ..core.learning.ml_predict import MLPredict
 from ..domain.entities.prediction_entity import PredictionEntity
 from ..domain.interface.express_publisher_interface import ExpressPublisherInterface
+from ..infrastructure.implementation.tracing import tracer
 from .api_metrics import ApiMetrics
 from .order_request import OrderRequest
 
@@ -111,6 +112,11 @@ def create_app(
 
     @api.middleware("http")
     async def measure(request: Request, call_next):
+        """Métriques de chaque requête (ADR-0008).
+
+        La trace de la requête (ADR-0009) est créée par FastAPI lui-même, qui reprend un
+        éventuel `traceparent` reçu : il suffit qu'OpenTelemetry soit configuré.
+        """
         start = time.perf_counter()
         status = 500
         try:
@@ -149,8 +155,21 @@ def create_app(
         # Sans identifiant, le logisticien notifié ne saurait pas de quelle commande il s'agit.
         if order.order_id is None:
             order = replace(order, order_id=str(uuid.uuid4()))
-        prediction = predict_service.predict(order)
-        metrics.record_prediction(prediction.model_version, prediction.decision)
+        with tracer.start_as_current_span("prédiction") as span:
+            prediction = predict_service.predict(order)
+            span.set_attribute("order_id", prediction.order_id)
+            span.set_attribute("model_version", prediction.model_version)
+            span.set_attribute("decision", prediction.decision)
+            # Une ligne par prédiction, avec le trace_id : on la retrouve depuis Jaeger (ADR-0010).
+            logger.info(
+                "Prédiction servie (order_id=%s, model_version=%s, decision=%s)",
+                prediction.order_id,
+                prediction.model_version,
+                prediction.decision,
+            )
+        metrics.record_prediction(
+            prediction.model_version, prediction.decision, prediction.probability
+        )
         if prediction.express_eligible and express_publisher is not None:
             try:
                 express_publisher.publish(order, prediction)
@@ -165,7 +184,7 @@ def create_app(
     def export_metrics() -> str:
         """Métriques au format Prometheus. Publique comme /health : des compteurs, aucune donnée.
 
-        Le reverse proxy ne doit pas l'exposer sur Internet (ADR-0011).
+        Le reverse proxy ne doit pas l'exposer sur Internet (ADR-0008).
         """
         return metrics.render()
 
