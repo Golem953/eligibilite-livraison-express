@@ -14,52 +14,27 @@ class MLPipeline:
     def get_model_pipeline(self):
         numeric_transformer = Pipeline(
             steps=[
-                (
-                    "imputer",
-                    SimpleImputer(strategy="median")
-                ),
-                (
-                    "scaler",
-                    StandardScaler()
-                ),
+                ("imputer", SimpleImputer(strategy="median")),
+                ("scaler", StandardScaler()),
             ]
         )
 
         categorical_transformer = Pipeline(
             steps=[
-                (
-                    "imputer",
-                    SimpleImputer(strategy="most_frequent")
-                ),
-                (
-                    "onehot",
-                    OneHotEncoder(
-                        handle_unknown="ignore",
-                        sparse_output=False
-                    )
-                ),
+                ("imputer", SimpleImputer(strategy="most_frequent")),
+                ("onehot", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
             ]
         )
 
         preprocessor = ColumnTransformer(
             transformers=[
-                (
-                    "numeric",
-                    numeric_transformer,
-                    NUMERIC_FEATURES
-                ),
-                (
-                    "categorical",
-                    categorical_transformer,
-                    CATEGORICAL_FEATURES
-                ),
+                ("numeric", numeric_transformer, NUMERIC_FEATURES),
+                ("categorical", categorical_transformer, CATEGORICAL_FEATURES),
             ]
         )
 
         classifier = LogisticRegression(
-            max_iter=1000,
-            class_weight="balanced",
-            random_state=self.random_seed
+            max_iter=1000, class_weight="balanced", random_state=self.random_seed
         )
 
         return Pipeline(

@@ -50,7 +50,9 @@ flowchart LR
         VOL[("volume app_data<br/>modèle .joblib + runs MLflow")]
         MLF["MLflow UI"]
         API["API FastAPI<br/>/predict · /metrics · /health"]
-        PROM["Prometheus<br/>règles d'alerte"]
+        PROM["Prometheus<br/>métriques, SLO, alertes"]
+        JAEGER["Jaeger<br/>traces"]
+        ELK["Logstash → Elasticsearch → Kibana<br/>logs JSON"]
         AF --- AFDB
         AF -->|lance, puis redémarre l'API si promu| PX
         PX --> TRAIN
@@ -60,6 +62,10 @@ flowchart LR
         MLF --> VOL
         API -->|charge le modèle au démarrage| VOL
         PROM -->|collecte /metrics| API
+        API -.->|traces OTLP| JAEGER
+        TRAIN -.->|traces OTLP| JAEGER
+        API -.->|logs JSON| ELK
+        TRAIN -.->|logs JSON| ELK
         RMQ[("RabbitMQ<br/>file commandes_express")]
         LOGI["Interface du logisticien<br/>:8090"]
         API -->|publie les commandes express| RMQ
@@ -82,7 +88,10 @@ flowchart LR
 | Volume `app_data`, MLflow | Modèle servi et historique des entraînements | ADR-0002 |
 | API | Prédiction (clé d'API, validation stricte, canary 90/10), publication des commandes express, métriques | ADR-0005, ADR-0007, ADR-0008 |
 | RabbitMQ, interface du logisticien | Flux temps réel : chaque commande express reste dans la file jusqu'à ce que le logisticien l'ait préparée | ADR-0015 |
-| Prometheus | Collecte des métriques et alertes sur l'API et le modèle | ADR-0008 |
+| Prometheus | Métriques, SLO et alertes sur l'API et le modèle | ADR-0008 |
+| Jaeger | Traces de bout en bout, de `/predict` au logisticien, et des entraînements | ADR-0009 |
+| Logstash, Elasticsearch, Kibana | Logs JSON de tous les services de l'application, reliés aux traces par `trace_id` | ADR-0010 |
+| MLflow | Performance du modèle et dérive des données, à chaque entraînement | ADR-0002, ADR-0011 |
 | GitHub Container Registry | Images publiées par la CD | ADR-0003 |
 
 En dev, `docker-compose.dev.yml` lance l'API et MLflow, avec des commandes synthétiques en mémoire, ou un MongoDB et un ETL simulés (profil `etl`), et Prometheus (profil `monitoring`). En test, `docker-compose.test.yml` reproduit la prod avec un MongoDB de test alimenté par l'ETL simulé.

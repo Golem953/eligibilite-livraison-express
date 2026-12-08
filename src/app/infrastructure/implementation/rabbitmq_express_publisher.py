@@ -12,11 +12,13 @@ import logging
 import threading
 
 import pika
+from opentelemetry.trace import SpanKind
 from pika.adapters.blocking_connection import BlockingChannel
 
 from ...domain.entities.order_entity import OrderEntity
 from ...domain.entities.prediction_entity import PredictionEntity
 from ...domain.interface.express_publisher_interface import ExpressPublisherInterface
+from .tracing import inject_context, tracer
 
 logger = logging.getLogger(__name__)
 
@@ -63,10 +65,16 @@ class RabbitMqExpressPublisher(ExpressPublisherInterface):
 
     def publish(self, order: OrderEntity, prediction: PredictionEntity) -> None:
         body = express_message(order, prediction)
-        properties = pika.BasicProperties(
-            content_type="application/json", delivery_mode=pika.DeliveryMode.Persistent
-        )
-        with self._lock:
+        with (
+            tracer.start_as_current_span(f"publication {QUEUE_NAME}", kind=SpanKind.PRODUCER),
+            self._lock,
+        ):
+            # Le contexte de trace part avec le message : le logisticien continue la trace.
+            properties = pika.BasicProperties(
+                content_type="application/json",
+                delivery_mode=pika.DeliveryMode.Persistent,
+                headers=inject_context(),
+            )
             # Une connexion restée inactive a pu être fermée par RabbitMQ : on réessaie une fois.
             for attempt in (1, 2):
                 try:

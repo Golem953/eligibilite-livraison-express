@@ -6,6 +6,8 @@ n'est écrit en dur dans le code métier. Les valeurs sont lues depuis l'environ
 ou depuis un fichier `.env` (voir `.env.example`), dans cet ordre de priorité.
 """
 
+from typing import Literal
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -42,6 +44,11 @@ class Settings(BaseSettings):
     rabbitmq_url: str = ""
     # DEBUG | INFO | WARNING | ERROR
     log_level: str = "INFO"
+    # Format des logs (ADR-0010) : `text` lisible en dev, `json` pour Logstash et Kibana.
+    log_format: Literal["text", "json"] = "text"
+    # Dossier où chaque service écrit aussi ses logs JSON (`<service>.log`, avec rotation),
+    # lu par Logstash. Vide : logs sur la sortie standard seulement.
+    log_dir: str = ""
     # Version du modèle servi (provisoire, voir ADR-0002).
     model_version: str = "1.0.0"
     # Canary du modèle (ADR-0005) : part des commandes (0 à 100) prédite par le modèle de

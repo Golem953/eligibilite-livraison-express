@@ -31,6 +31,7 @@ from pathlib import Path
 from .config import Settings
 from .core.core import configure_logging
 from .domain.entities.order_entity import OrderEntity
+from .infrastructure.implementation.tracing import configure_tracing
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +89,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # La configuration est lue une seule fois, ici, puis transmise.
         settings = Settings()
-        configure_logging(settings)
+        # Nom du service dans les logs (ADR-0010) et les traces (ADR-0009).
+        service = {"serve": "api"}.get(args.command, args.command)
+        configure_logging(settings, service)
+        configure_tracing(service)
         if args.command == "serve":
             return _serve(args, settings)
         if args.command == "train":

@@ -18,23 +18,35 @@ groups:
         annotations:
           summary: "L'API tourne sans modèle : /predict répond 503."
 
-      - alert: TauxErreursEleve
+  # SLI et SLO de /predict (ADR-0008) : disponibilité ≥ 99,5 % (réponses sans erreur 5xx)
+  # et latence au 95e percentile < 200 ms.
+  - name: slo
+    rules:
+      - record: livraison:sli_disponibilite:5m
         expr: |
-          sum(rate(livraison_http_requests_total{route="/predict",status=~"5.."}[5m]))
-            / sum(rate(livraison_http_requests_total{route="/predict"}[5m])) > 0.05
-        for: 10m
-        labels: { severity: warning }
-        annotations:
-          summary: "Plus de 5 % des appels à /predict échouent (erreur 5xx)."
+          1 - (
+            sum(rate(livraison_http_requests_total{route="/predict",status=~"5.."}[5m]) or vector(0))
+              / sum(rate(livraison_http_requests_total{route="/predict"}[5m]))
+          )
 
-      - alert: PredictionLente
+      - record: livraison:sli_latence_p95:5m
         expr: |
-          rate(livraison_http_request_duration_seconds_sum{route="/predict"}[5m])
-            / rate(livraison_http_request_duration_seconds_count{route="/predict"}[5m]) > 0.5
+          histogram_quantile(0.95,
+            sum by (le) (rate(livraison_http_request_duration_seconds_bucket{route="/predict"}[5m])))
+
+      - alert: SloDisponibiliteNonTenu
+        expr: livraison:sli_disponibilite:5m < 0.995
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: "Disponibilité de /predict à {{ $value | humanizePercentage }} : sous le SLO de 99,5 %."
+
+      - alert: SloLatenceNonTenu
+        expr: livraison:sli_latence_p95:5m > 0.2
         for: 10m
         labels: { severity: warning }
         annotations:
-          summary: "/predict met en moyenne plus de 500 ms à répondre."
+          summary: "95 % des prédictions prennent jusqu'à {{ $value | humanizeDuration }} : au-delà du SLO de 200 ms."
 
   - name: streaming
     rules:

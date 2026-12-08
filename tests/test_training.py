@@ -52,7 +52,11 @@ def test_trainer_reports_the_run_to_the_tracker(trainer, fake_tracker, small_dat
         "random_state": 42,
         "feature_count": len(FEATURE_COLUMNS),
     }
-    assert run["metrics"] == metrics
+    model_metrics = {k: v for k, v in run["metrics"].items() if not k.startswith("drift_")}
+    assert model_metrics == metrics
+    # Dérive des données (ADR-0011) : un PSI par variable, et le maximum.
+    drift = {f"drift_psi_{column}" for column in FEATURE_COLUMNS} | {"drift_psi_max"}
+    assert drift <= set(run["metrics"])
 
 
 def test_training_service_saves_model_and_card(trainer, small_dataset, tmp_path, order):

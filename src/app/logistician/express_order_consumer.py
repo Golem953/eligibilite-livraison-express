@@ -15,9 +15,11 @@ from functools import partial
 from typing import Any
 
 import pika
+from opentelemetry.trace import SpanKind
 from pika.adapters.blocking_connection import BlockingChannel
 
 from ..infrastructure.implementation.rabbitmq_express_publisher import QUEUE_NAME, declare_queue
+from ..infrastructure.implementation.tracing import extract_context, tracer
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +34,8 @@ class ExpressOrderConsumer:
     def __init__(self, url: str):
         self._parameters = pika.URLParameters(url)
         self._lock = threading.Lock()
-        self._pending: dict[int, dict[str, Any]] = {}
+        # Commande à préparer, et en-têtes de trace du message pour la suite de la trace.
+        self._pending: dict[int, tuple[dict[str, Any], dict]] = {}
         self._connection: pika.BlockingConnection | None = None
         self._channel: BlockingChannel | None = None
 
@@ -43,21 +46,27 @@ class ExpressOrderConsumer:
     def pending(self) -> list[dict[str, Any]]:
         """Commandes à préparer, de la plus ancienne à la plus récente."""
         with self._lock:
-            orders = [{"id": tag, **order} for tag, order in self._pending.items()]
+            orders = [{"id": tag, **order} for tag, (order, _) in self._pending.items()]
         return sorted(orders, key=lambda order: order.get("prediction_timestamp", ""))
 
     def mark_prepared(self, delivery_id: int) -> bool:
         """Retire la commande et l'acquitte : RabbitMQ la supprime de la file."""
         with self._lock:
-            if self._pending.pop(delivery_id, None) is None:
+            entry = self._pending.pop(delivery_id, None)
+            if entry is None:
                 return False
             connection, channel = self._connection, self._channel
-        # Pika n'est pas thread-safe : l'acquittement est confié au thread de la connexion.
-        try:
-            connection.add_callback_threadsafe(partial(channel.basic_ack, delivery_id))
-        except pika.exceptions.AMQPError:
-            # Connexion perdue entre-temps : la commande sera redistribuée à la reconnexion.
-            logger.warning("Acquittement impossible, la commande %s reviendra", delivery_id)
+        order, headers = entry
+        with tracer.start_as_current_span(
+            "commande préparée", context=extract_context(headers)
+        ) as span:
+            span.set_attribute("order_id", str(order.get("order_id")))
+            # Pika n'est pas thread-safe : l'acquittement est confié au thread de la connexion.
+            try:
+                connection.add_callback_threadsafe(partial(channel.basic_ack, delivery_id))
+            except pika.exceptions.AMQPError:
+                # Connexion perdue entre-temps : la commande sera redistribuée à la reconnexion.
+                logger.warning("Acquittement impossible, la commande %s reviendra", delivery_id)
         return True
 
     def on_message(self, channel: BlockingChannel, method, properties, body: bytes) -> None:
@@ -70,9 +79,14 @@ class ExpressOrderConsumer:
             logger.error("Message ignoré dans %s : contenu invalide", QUEUE_NAME)
             channel.basic_nack(method.delivery_tag, requeue=False)
             return
-        with self._lock:
-            self._pending[method.delivery_tag] = order
-        logger.info("Commande express à préparer : %s", order.get("order_id"))
+        headers = getattr(properties, "headers", None) or {}
+        with tracer.start_as_current_span(
+            f"réception {QUEUE_NAME}", context=extract_context(headers), kind=SpanKind.CONSUMER
+        ) as span:
+            span.set_attribute("order_id", str(order.get("order_id")))
+            with self._lock:
+                self._pending[method.delivery_tag] = (order, headers)
+            logger.info("Commande express à préparer : %s", order.get("order_id"))
 
     def _run(self) -> None:
         while True:

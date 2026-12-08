@@ -64,9 +64,9 @@ class MongoOrderRepository(OrderRepositoryInterface):
         return None if document is None else _to_order(document)
 
     def get_training_data(self) -> tuple[list[OrderEntity], list[int]]:
-        documents = self._collection.find(
-            {LABEL_FIELD: {"$in": [0, 1]}}, {"_id": 0}
-        ).sort("order_id", 1)
+        documents = self._collection.find({LABEL_FIELD: {"$in": [0, 1]}}, {"_id": 0}).sort(
+            "order_id", 1
+        )
         orders: list[OrderEntity] = []
         labels: list[int] = []
         rejected = 0
