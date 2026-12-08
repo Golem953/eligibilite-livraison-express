@@ -31,7 +31,7 @@ from pathlib import Path
 from .config import Settings
 from .core.core import configure_logging
 from .domain.entities.order_entity import OrderEntity
-from .infrastructure.implementation.tracing import configure_tracing
+from .infrastructure.implementation.tracing import configure_tracing, shutdown_tracing
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +144,9 @@ def _train(settings: Settings) -> int:
     result = build_training_service(settings).run()
     logger.info("Entraînement terminé avec succès en %.2f s", time.perf_counter() - started_at)
     # Dernière ligne de la sortie, en JSON : l'orchestrateur la lit pour savoir si le
-    # modèle a changé et s'il faut redémarrer l'API (ADR-0014).
+    # modèle a changé et s'il faut redémarrer l'API (ADR-0014). Les traces partent avant,
+    # pour qu'aucun log de leur envoi ne s'écrive après elle.
+    shutdown_tracing()
     print(json.dumps(asdict(result)), flush=True)
     return 0
 

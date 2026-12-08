@@ -33,6 +33,13 @@ def configure_tracing(service_name: str) -> None:
     trace.set_tracer_provider(provider)
 
 
+def shutdown_tracing() -> None:
+    """Envoie les spans en attente et arrête l'export. Sans effet si rien n'est configuré."""
+    provider = trace.get_tracer_provider()
+    if hasattr(provider, "shutdown"):
+        provider.shutdown()
+
+
 def inject_context() -> dict[str, str]:
     """En-têtes `traceparent` du span courant, à joindre à un message."""
     carrier: dict[str, str] = {}
