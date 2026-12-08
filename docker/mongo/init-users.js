@@ -1,4 +1,4 @@
-// Comptes MongoDB de l'environnement de test, un par usage (ADR-0007, ADR-0009).
+// Comptes MongoDB de l'environnement de test, un par usage (ADR-0007, ADR-0013).
 // Exécuté une seule fois, à la création du volume, par l'image officielle mongo.
 //
 //   training_reader : lecture seule, utilisé par l'entraînement ;

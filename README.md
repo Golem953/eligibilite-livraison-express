@@ -8,12 +8,12 @@ Ce qui est en place :
 
 | Brique | Mise en œuvre | Décision |
 |---|---|---|
-| Données d'entraînement | MongoDB des analystes, alimenté par l'ERP, lu en lecture seule. En dev : données synthétiques en mémoire ou MongoDB simulé | [ADR-0001](ADR.md), [ADR-0006](ADR.md), [ADR-0009](ADR.md) |
-| Entraînement | `python -m app train` : le nouveau modèle (challenger) remplace le modèle en service (champion) seulement s'il fait mieux sur les mêmes commandes récentes. Runs suivis dans MLflow | [ADR-0002](ADR.md), [ADR-0008](ADR.md) |
-| Orchestration | Airflow : réentraînement chaque nuit, s'il est arrivé assez de nouvelles commandes labellisées | [ADR-0010](ADR.md) |
+| Données d'entraînement | MongoDB des analystes, alimenté par l'ERP, lu en lecture seule. En dev : données synthétiques en mémoire ou MongoDB simulé | [ADR-0001](ADR.md), [ADR-0006](ADR.md), [ADR-0013](ADR.md) |
+| Entraînement | `python -m app train` : le nouveau modèle (challenger) remplace le modèle en service (champion) seulement s'il fait mieux sur les mêmes commandes récentes. Runs suivis dans MLflow | [ADR-0002](ADR.md), [ADR-0012](ADR.md) |
+| Orchestration | Airflow : réentraînement chaque nuit, s'il est arrivé assez de nouvelles commandes labellisées | [ADR-0014](ADR.md) |
 | Service | API FastAPI protégée par clé d'API, canary du modèle à 90/10 (`CANARY_PERCENT`) | [ADR-0005](ADR.md), [ADR-0007](ADR.md) |
-| Temps réel | RabbitMQ : l'API publie chaque commande éligible à l'express dans la file `commandes_express` ; l'interface du logisticien (`http://127.0.0.1:8090`) la consomme et garde chaque commande jusqu'à ce qu'elle soit préparée | [ADR-0012](ADR.md) |
-| Monitoring | `GET /metrics` (format Prometheus), Prometheus et ses règles d'alerte (`monitoring/`) ; MLflow pour l'entraînement, Airflow pour l'orchestration | [ADR-0011](ADR.md) |
+| Temps réel | RabbitMQ : l'API publie chaque commande éligible à l'express dans la file `commandes_express` ; l'interface du logisticien (`http://127.0.0.1:8090`) la consomme et garde chaque commande jusqu'à ce qu'elle soit préparée | [ADR-0015](ADR.md) |
+| Monitoring | Métriques et SLO (Prometheus), traces (OpenTelemetry + Jaeger), logs JSON (Logstash, Elasticsearch, Kibana), performance du modèle (MLflow : scores sur les données récentes et dérive des données) | [ADR-0008 à ADR-0011](ADR.md) |
 | Déploiement | Docker Compose, un fichier par environnement (dev, test, prod), image de prod minimale | [ADR-0003](ADR.md), [ADR-0004](ADR.md) |
 | CI/CD | GitHub Actions : Ruff, pytest (avec un vrai MongoDB), chargement du DAG Airflow, publication de l'image sur GitHub Container Registry | [CONTRIBUTING.md](CONTRIBUTING.md#cicd) |
 
@@ -64,6 +64,9 @@ Copier `.env.example` en `.env`. Une clé laissée vide prend la valeur par déf
 | `RANDOM_SEED` | `42` | Graine de la génération des données et de l'entraînement |
 | `API_KEYS` | vide | Clés acceptées dans l'en-tête `X-API-Key` de `/predict`, séparées par des virgules. Vide : `/predict` répond 401 (ADR-0007) |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` ou `ERROR` |
+| `LOG_FORMAT` | `text` | `text`, ou `json` pour Logstash et Kibana (ADR-0010) |
+| `LOG_DIR` | vide | Dossier où chaque service écrit aussi ses logs JSON (`<service>.log`), lus par Logstash. Vide : sortie standard seulement |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | vide | Adresse de Jaeger pour les traces (`http://jaeger:4318`). Vide : aucune trace envoyée (ADR-0009) |
 
 ### MLflow
 
@@ -188,15 +191,20 @@ docker compose -f docker-compose.dev.yml --env-file .env.dev up -d --build api r
 
 Sans Docker : `python -m src.app logisticien` (avec `RABBITMQ_URL`). L'interface de gestion de RabbitMQ, avec l'état de la file, est sur `http://127.0.0.1:15672` (utilisateur `livraison`).
 
-### Superviser l'API et le modèle
+### Observabilité : métriques, traces, logs et performance du modèle
 
-`GET /metrics` expose les compteurs de l'API au format Prometheus. Prometheus les collecte et évalue les règles de `monitoring/alerts.yml` (API injoignable, modèle non chargé, erreurs, latence, part de commandes éligibles anormale). Il tourne en prod, et en dev avec le profil `monitoring` :
+Les quatre outils tournent en prod, et en dev avec le profil `monitoring`. En dev, fixez `OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318` dans `.env.dev` pour envoyer les traces :
 
 ```powershell
 docker compose -f docker-compose.dev.yml --env-file .env.dev --profile monitoring up -d --build
 ```
 
-Interface : `http://127.0.0.1:9090` (onglets *Graph* et *Alerts*). Les métriques d'entraînement sont dans MLflow (`http://127.0.0.1:5000`), l'historique des réentraînements dans Airflow (prod).
+| Outil | Pour quoi | Interface | Décision |
+|---|---|---|---|
+| Prometheus | Métriques et alertes : SLO de `/predict` (disponibilité ≥ 99,5 %, latence p95 < 200 ms), modèle chargé, part de commandes éligibles, publications RabbitMQ | `http://127.0.0.1:9090` (onglets *Graph* et *Alerts*) | ADR-0008 |
+| Jaeger | Traces : une commande suivie de `/predict` jusqu'au clic « Préparée » du logisticien, et les étapes de chaque entraînement, en diagramme de Gantt | `http://127.0.0.1:16686` | ADR-0009 |
+| Kibana (ELK) | Logs JSON de l'API, de l'entraînement et du logisticien ; filtre par `trace_id` pour retrouver les logs d'une trace | `http://127.0.0.1:5601`, vue « Logs livraison-express » dans *Discover* | ADR-0010 |
+| MLflow | Performance du modèle : scores du nouveau modèle et du modèle en service sur les commandes récentes, dérive des données (`drift_psi_*`) | `http://127.0.0.1:5000` | ADR-0011 |
 
 ### Format d'une commande
 

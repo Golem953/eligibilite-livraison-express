@@ -6,6 +6,8 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
+from opentelemetry import trace
+
 from ..domain.entities.model_entity import ModelEntity
 from ..domain.interface.model_repository_interface import ModelRepositoryInterface
 from ..domain.interface.order_repository_interface import OrderRepositoryInterface
@@ -15,6 +17,8 @@ from .promotion_policy import PromotionPolicy
 from .training_result import TrainingResult
 
 logger = logging.getLogger(__name__)
+# Une étape = un span : la trace d'un entraînement montre où passe le temps (ADR-0009).
+tracer = trace.get_tracer(__name__)
 
 
 class TrainingService:
@@ -37,13 +41,19 @@ class TrainingService:
         self._promotion_policy = promotion_policy or PromotionPolicy()
 
     def run(self) -> TrainingResult:
-        orders, labels = self._order_repository.get_training_data()
+        with tracer.start_as_current_span("entraînement"):
+            return self._run()
+
+    def _run(self) -> TrainingResult:
+        with tracer.start_as_current_span("lecture des commandes"):
+            orders, labels = self._order_repository.get_training_data()
         logger.info("Données prêtes (commandes=%d)", len(orders))
         if not orders:
             raise ValueError("Aucune commande labellisée : rien à entraîner")
 
         champion = self._model_repository.load()
-        run_id, metrics, champion_metrics = self._trainer.train(orders, labels, champion)
+        with tracer.start_as_current_span("entraînement et évaluation"):
+            run_id, metrics, champion_metrics = self._trainer.train(orders, labels, champion)
 
         if not self._promotion_policy.should_promote(metrics, champion_metrics):
             logger.info(
@@ -66,6 +76,7 @@ class TrainingService:
             metrics=metrics,
             trained_at=datetime.now(timezone.utc),
         )
-        self._model_repository.save(self._trainer.model_pipeline, model_card)
+        with tracer.start_as_current_span("enregistrement du modèle"):
+            self._model_repository.save(self._trainer.model_pipeline, model_card)
         logger.info("Modèle enregistré (version=%s, run_id=%s)", self._model_version, run_id)
         return TrainingResult(run_id, metrics, champion_metrics, promoted=True)

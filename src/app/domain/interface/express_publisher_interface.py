@@ -1,4 +1,4 @@
-"""Interface : publication des commandes éligibles à l'express, pour le logisticien (ADR-0012).
+"""Interface : publication des commandes éligibles à l'express, pour le logisticien (ADR-0015).
 
 L'API ne connaît que cette interface. L'implémentation, RabbitMQ, est dans
 `infrastructure/implementation/`.

@@ -1,0 +1,3 @@
+# Scripts montés dans des conteneurs Linux : toujours en LF, même sur un poste Windows
+# (avec CRLF, `set -eu\r` fait échouer monitoring/elasticsearch/setup.sh).
+*.sh text eol=lf

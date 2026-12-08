@@ -7,7 +7,7 @@ configuration reçue en paramètre :
 - `build_training_service` pour la commande `train`, avec la source des commandes
   choisie par `build_order_repository`.
 
-Les deux sont indépendants (ADR-0008) : l'API n'importe ni MLflow ni le code
+Les deux sont indépendants (ADR-0012) : l'API n'importe ni MLflow ni le code
 d'entraînement. Changer d'implémentation (PostgreSQL, registre MLflow...) se fait
 ici, sans toucher au reste du code.
 """
@@ -15,6 +15,8 @@ ici, sans toucher au reste du code.
 from __future__ import annotations
 
 import logging
+import logging.handlers
+from pathlib import Path
 
 from ..config import Settings
 from ..domain.interface.express_publisher_interface import ExpressPublisherInterface
@@ -28,13 +30,36 @@ logger = logging.getLogger(__name__)
 EXPERIMENT_NAME = "livraison-express"
 
 
-def configure_logging(settings: Settings) -> None:
-    """Applique LOG_LEVEL au démarrage d'un point d'entrée."""
-    logging.basicConfig(
-        level=settings.log_level,
-        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
+def configure_logging(settings: Settings, service: str = "app") -> None:
+    """Configure les logs d'un point d'entrée : niveau, format et fichier (ADR-0010).
+
+    `service` (`api`, `train`, `logisticien`…) apparaît dans chaque ligne JSON et nomme
+    le fichier de `LOG_DIR`. Rotation : 5 fichiers de 10 Mo au plus (RGPD.md).
+    """
+    from ..infrastructure.implementation.json_log_formatter import JsonLogFormatter
+
+    text = logging.Formatter(
+        "%(asctime)s | %(levelname)s | %(name)s | %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
     )
+    json_formatter = JsonLogFormatter(service)
+    console = logging.StreamHandler()
+    console.setFormatter(json_formatter if settings.log_format == "json" else text)
+    handlers: list[logging.Handler] = [console]
+    if settings.log_dir:
+        Path(settings.log_dir).mkdir(parents=True, exist_ok=True)
+        file_handler = logging.handlers.RotatingFileHandler(
+            Path(settings.log_dir) / f"{service}.log",
+            maxBytes=10_000_000,
+            backupCount=5,
+            encoding="utf-8",
+        )
+        file_handler.setFormatter(json_formatter)  # toujours JSON : c'est Logstash qui lit
+        handlers.append(file_handler)
+    logging.basicConfig(level=settings.log_level, handlers=handlers, force=True)
+    # Bibliothèques très bavardes en DEBUG (connexions RabbitMQ, envoi des traces) : leurs
+    # détails noieraient les logs de l'application dans Kibana.
+    for noisy in ("pika", "urllib3"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
 def build_prediction_service(settings: Settings) -> MLPredict | CanaryPredict | None:
@@ -77,7 +102,7 @@ def build_prediction_service(settings: Settings) -> MLPredict | CanaryPredict | 
 
 
 def build_express_publisher(settings: Settings) -> ExpressPublisherInterface | None:
-    """Publication des commandes express dans RabbitMQ (ADR-0012), si `RABBITMQ_URL` est fixée."""
+    """Publication des commandes express dans RabbitMQ (ADR-0015), si `RABBITMQ_URL` est fixée."""
     if not settings.rabbitmq_url:
         logger.info("RABBITMQ_URL vide : les commandes express ne sont pas publiées")
         return None
@@ -89,7 +114,7 @@ def build_express_publisher(settings: Settings) -> ExpressPublisherInterface | N
 
 
 def build_order_repository(settings: Settings) -> OrderRepositoryInterface:
-    """Choisit la source des commandes selon `TRAINING_SOURCE_URL` (ADR-0009)."""
+    """Choisit la source des commandes selon `TRAINING_SOURCE_URL` (ADR-0013)."""
     url = settings.training_source_url
     if url == "memory://":
         from ..infrastructure.implementation.dev.order_generator import generate_labeled_orders
@@ -120,7 +145,7 @@ def build_training_service(settings: Settings):
     from .training_service import TrainingService
 
     # Commandes de l'ERP : test sur les plus récentes, pour comparer le nouveau modèle et
-    # le modèle en service sur des commandes qu'aucun n'a vues (ADR-0009). En mémoire :
+    # le modèle en service sur des commandes qu'aucun n'a vues (ADR-0013). En mémoire :
     # découpage aléatoire du notebook.
     splitter_class = (
         TrainTestSplitter
