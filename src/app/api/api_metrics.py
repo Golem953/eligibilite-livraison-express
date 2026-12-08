@@ -1,4 +1,4 @@
-"""Métriques de l'API au format texte de Prometheus, servies par `GET /metrics` (ADR-0011).
+"""Métriques de l'API au format texte de Prometheus, servies par `GET /metrics` (ADR-0008).
 
 Écrites à la main plutôt qu'avec `prometheus_client` : quelques compteurs suffisent,
 sans dépendance de plus. Les valeurs vivent dans le processus de l'API et repartent

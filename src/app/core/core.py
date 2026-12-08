@@ -7,7 +7,7 @@ configuration reçue en paramètre :
 - `build_training_service` pour la commande `train`, avec la source des commandes
   choisie par `build_order_repository`.
 
-Les deux sont indépendants (ADR-0008) : l'API n'importe ni MLflow ni le code
+Les deux sont indépendants (ADR-0012) : l'API n'importe ni MLflow ni le code
 d'entraînement. Changer d'implémentation (PostgreSQL, registre MLflow...) se fait
 ici, sans toucher au reste du code.
 """
@@ -77,7 +77,7 @@ def build_prediction_service(settings: Settings) -> MLPredict | CanaryPredict | 
 
 
 def build_express_publisher(settings: Settings) -> ExpressPublisherInterface | None:
-    """Publication des commandes express dans RabbitMQ (ADR-0012), si `RABBITMQ_URL` est fixée."""
+    """Publication des commandes express dans RabbitMQ (ADR-0015), si `RABBITMQ_URL` est fixée."""
     if not settings.rabbitmq_url:
         logger.info("RABBITMQ_URL vide : les commandes express ne sont pas publiées")
         return None
@@ -89,7 +89,7 @@ def build_express_publisher(settings: Settings) -> ExpressPublisherInterface | N
 
 
 def build_order_repository(settings: Settings) -> OrderRepositoryInterface:
-    """Choisit la source des commandes selon `TRAINING_SOURCE_URL` (ADR-0009)."""
+    """Choisit la source des commandes selon `TRAINING_SOURCE_URL` (ADR-0013)."""
     url = settings.training_source_url
     if url == "memory://":
         from ..infrastructure.implementation.dev.order_generator import generate_labeled_orders
@@ -120,7 +120,7 @@ def build_training_service(settings: Settings):
     from .training_service import TrainingService
 
     # Commandes de l'ERP : test sur les plus récentes, pour comparer le nouveau modèle et
-    # le modèle en service sur des commandes qu'aucun n'a vues (ADR-0009). En mémoire :
+    # le modèle en service sur des commandes qu'aucun n'a vues (ADR-0013). En mémoire :
     # découpage aléatoire du notebook.
     splitter_class = (
         TrainTestSplitter

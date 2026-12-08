@@ -26,8 +26,8 @@ En dev et en test, les commandes sont synthétiques (générateur, ETL simulé) 
 | Principe (article 5) | Mise en œuvre |
 |---|---|
 | **Minimisation** | Seules les 12 variables du modèle et l'`order_id` sont traitées. Les catégories (`delivery_zone`, `customer_type`) sont volontairement grossières : pas d'adresse ni de code postal |
-| **Limitation de la conservation** | L'API n'enregistre ni les commandes ni les prédictions (ADR-0001). Les logs des conteneurs de l'application (API, entraînement, MLflow, Prometheus) tournent : 5 fichiers de 10 Mo au plus par conteneur (`docker-compose.prod.yml`). Prometheus garde 15 jours de compteurs, sans donnée de commande (ADR-0011). Une commande express reste dans RabbitMQ jusqu'à ce que le logisticien l'ait préparée, puis en disparaît (ADR-0012). Les données d'entraînement restent dans le MongoDB des analystes, sous leur propre durée de conservation |
-| **Exactitude** | Validation stricte des commandes reçues (ADR-0007) et des documents lus dans MongoDB (ADR-0009) : une donnée invalide est refusée, jamais corrigée en silence |
+| **Limitation de la conservation** | L'API n'enregistre ni les commandes ni les prédictions (ADR-0001). Les logs des conteneurs de l'application (API, entraînement, MLflow, Prometheus) tournent : 5 fichiers de 10 Mo au plus par conteneur (`docker-compose.prod.yml`). Prometheus garde 15 jours de compteurs, sans donnée de commande (ADR-0008). Une commande express reste dans RabbitMQ jusqu'à ce que le logisticien l'ait préparée, puis en disparaît (ADR-0015). Les données d'entraînement restent dans le MongoDB des analystes, sous leur propre durée de conservation |
+| **Exactitude** | Validation stricte des commandes reçues (ADR-0007) et des documents lus dans MongoDB (ADR-0013) : une donnée invalide est refusée, jamais corrigée en silence |
 | **Intégrité et confidentialité** (article 32) | Clé d'API sur `/predict` et sur le flux temps réel, comptes MongoDB en lecture seule, ports limités à la machine, conteneurs non root et en lecture seule, secrets hors du dépôt (ADR-0007) |
 | **Protection dès la conception** (article 25) | Les modèles MLflow ne contiennent que le pipeline et ses métriques, aucune commande. Les messages d'erreur de l'API ne recopient jamais les valeurs reçues |
 
@@ -37,7 +37,7 @@ Le modèle décide seul de l'éligibilité à l'express. Cette décision **ne pr
 
 ## 5. Droits des personnes
 
-L'application ne stocke aucune commande : les demandes d'accès, de rectification ou d'effacement portent sur l'ERP et sur le MongoDB des analystes, et sont traitées par leurs responsables. Une commande effacée du MongoDB des analystes disparaît du prochain entraînement. Elle peut encore influencer le modèle en service jusqu'à ce réentraînement, au plus une nuit plus tard (ADR-0010).
+L'application ne stocke aucune commande : les demandes d'accès, de rectification ou d'effacement portent sur l'ERP et sur le MongoDB des analystes, et sont traitées par leurs responsables. Une commande effacée du MongoDB des analystes disparaît du prochain entraînement. Elle peut encore influencer le modèle en service jusqu'à ce réentraînement, au plus une nuit plus tard (ADR-0014).
 
 ## 6. Analyse d'impact (AIPD)
 

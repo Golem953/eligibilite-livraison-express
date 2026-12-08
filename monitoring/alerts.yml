@@ -1,4 +1,4 @@
-# Règles d'alerte du système (ADR-0011) : santé de l'API et comportement du modèle.
+# Règles d'alerte du système (ADR-0008) : santé de l'API et comportement du modèle.
 # Elles s'affichent dans l'interface de Prometheus (onglet Alerts). L'envoi par e-mail
 # ou par messagerie demandera un Alertmanager, au passage sur le VPS.
 groups:
@@ -43,7 +43,7 @@ groups:
         for: 5m
         labels: { severity: warning }
         annotations:
-          summary: "Des commandes express ne sont plus publiées dans RabbitMQ : le logisticien ne les voit pas (ADR-0012)."
+          summary: "Des commandes express ne sont plus publiées dans RabbitMQ : le logisticien ne les voit pas (ADR-0015)."
 
   - name: modele
     rules:

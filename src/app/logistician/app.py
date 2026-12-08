@@ -1,4 +1,4 @@
-"""Interface web du logisticien : les livraisons express de la journée à préparer (ADR-0012)."""
+"""Interface web du logisticien : les livraisons express de la journée à préparer (ADR-0015)."""
 
 from __future__ import annotations
 

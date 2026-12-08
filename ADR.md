@@ -12,7 +12,7 @@ L'API expose `POST /predict` : elle reçoit une commande, renvoie une prédictio
 
 Au départ, le seul stockage de commandes est `InMemoryOrderRepository`, un dictionnaire Python rempli au démarrage de l'entraînement par le générateur synthétique. L'interface `OrderRepositoryInterface` (`domain/interface/`) déclare `save`, `get` et `get_training_data()`, et l'implémentation est choisie dans la racine de composition `core/core.py`.
 
-Les commandes réelles existent déjà ailleurs : l'ERP les envoie, avec leur label, dans le **MongoDB des analystes**. Ce MongoDB n'est pas une base de l'ERP : il en reçoit les données **dans un seul sens** (ERP → MongoDB), sans aucun lien retour (ADR-0009).
+Les commandes réelles existent déjà ailleurs : l'ERP les envoie, avec leur label, dans le **MongoDB des analystes**. Ce MongoDB n'est pas une base de l'ERP : il en reçoit les données **dans un seul sens** (ERP → MongoDB), sans aucun lien retour (ADR-0013).
 
 La question est donc : l'application a-t-elle besoin de **sa propre base** de commandes ? Deux besoins sont possibles :
 
@@ -35,11 +35,11 @@ La question est donc : l'application a-t-elle besoin de **sa propre base** de co
 Raisons :
 
 - **Les données existent déjà et sont alimentées en continu** : l'ERP écrit dans le MongoDB des analystes. Créer une autre base reviendrait à stocker les mêmes commandes deux fois.
-- **Le seul besoin retenu est l'entraînement** : on réentraîne avec les nouvelles données, on compare le nouveau modèle (challenger) au modèle en service (champion) sur les mêmes commandes récentes, et il ne devient champion que s'il fait mieux (ADR-0009, ADR-0010). Cette comparaison n'a besoin d'aucune trace des prédictions servies.
+- **Le seul besoin retenu est l'entraînement** : on réentraîne avec les nouvelles données, on compare le nouveau modèle (challenger) au modèle en service (champion) sur les mêmes commandes récentes, et il ne devient champion que s'il fait mieux (ADR-0013, ADR-0014). Cette comparaison n'a besoin d'aucune trace des prédictions servies.
 - **Aucun risque pour l'ERP** : le lien va dans un seul sens, de l'ERP vers MongoDB. Rien de ce que fait l'entraînement ne remonte vers l'ERP.
 - **L'accès est maîtrisé** : l'équipe obtient le compte administrateur de ce MongoDB par l'alternant qui le maintient, ou le reprend lors du transfert de compte à son départ. Elle crée ensuite un compte en lecture seule pour l'entraînement (ADR-0007).
 
-**Par environnement** (`TRAINING_SOURCE_URL`, ADR-0009) :
+**Par environnement** (`TRAINING_SOURCE_URL`, ADR-0013) :
 
 | Environnement | Source des commandes |
 |---|---|
@@ -51,11 +51,11 @@ Raisons :
 ### Conséquences
 
 - **L'API reste sans état** : une prédiction n'existe que dans la réponse et dans les logs. On ne peut ni auditer une prédiction passée, ni mesurer la qualité du modèle sur le trafic réel.
-- **La qualité d'un modèle se juge avant sa mise en service**, sur le jeu de test tiré de MongoDB (ADR-0010). Pendant un canary (ADR-0005), la comparaison du stable et du canary se fait sur les logs de l'API.
+- **La qualité d'un modèle se juge avant sa mise en service**, sur le jeu de test tiré de MongoDB (ADR-0014). Pendant un canary (ADR-0005), la comparaison du stable et du canary se fait sur les logs de l'API.
 - **Deux implémentations de `OrderRepositoryInterface`** : `InMemoryOrderRepository` (dev, tests) et `MongoOrderRepository` (test, prod), choisies par `TRAINING_SOURCE_URL` dans `core/core.py`. Le métier ne dépend pas du moteur.
-- **Validation à la lecture** : MongoDB n'impose aucun schéma. `MongoOrderRepository` convertit chaque document en `OrderEntity` et écarte, en le comptant, tout document incomplet ou mal typé (ADR-0009).
+- **Validation à la lecture** : MongoDB n'impose aucun schéma. `MongoOrderRepository` convertit chaque document en `OrderEntity` et écarte, en le comptant, tout document incomplet ou mal typé (ADR-0013).
 - **Dépendance au MongoDB des analystes** : s'il est indisponible, l'entraînement échoue et le modèle en service reste en place. L'API, elle, n'en dépend pas.
-- **Aucun serveur de base de données pour l'application.** Le seul PostgreSQL du système est la base interne d'Airflow (ADR-0010), qui ne contient aucune donnée de l'application.
+- **Aucun serveur de base de données pour l'application.** Le seul PostgreSQL du système est la base interne d'Airflow (ADR-0014), qui ne contient aucune donnée de l'application.
 
 ### Points restant ouverts
 
@@ -103,7 +103,7 @@ Le modèle servi est un fichier. MLflow conserve à côté l'historique de tous 
 | | Modèle servi (lu par l'API) | Historique des entraînements (MLflow) |
 |---|---|---|
 | Contenu | `express_delivery_model.joblib`, avec `metrics.json` et `features.json` | Un run par entraînement : paramètres, métriques (y compris celles du modèle en service, `champion_*`) et une copie du modèle |
-| Écrit par | `train`, via `FileModelRepository`, **seulement si le nouveau modèle est promu** (ADR-0010) | `train`, via `MlflowTracker`, à **chaque** entraînement |
+| Écrit par | `train`, via `FileModelRepository`, **seulement si le nouveau modèle est promu** (ADR-0014) | `train`, via `MlflowTracker`, à **chaque** entraînement |
 | Emplacement avec Docker (dev, test, prod) | `/data/artifacts/` sur le volume `app_data` (`MODEL_PATH`) | `/data/mlruns` sur le même volume (`MLFLOW_TRACKING_URI`, stockage fichiers) |
 | Emplacement sans Docker | `notebooks/artifacts/` | Dossier `mlruns/` du répertoire courant |
 
@@ -123,7 +123,7 @@ Raisons :
 - **Stockage fichiers de MLflow** : MLflow 3 le déprécie au profit d'une base. Il doit être autorisé explicitement (`MLFLOW_ALLOW_FILE_STORE=true` dans les composes).
 - **Version du modèle** : `model_version` vient encore de la configuration (`MODEL_VERSION`), pas du fichier. Deux modèles successifs peuvent donc porter la même version. Le lien fiable vers le modèle exact est le `run_id` MLflow, écrit dans les logs de `train` et dans son résultat JSON.
 - **Retour arrière manuel** : le fichier servi est écrasé à chaque promotion, mais chaque run MLflow garde une copie du modèle. Pour revenir en arrière, on recharge celle du run voulu (`mlflow.sklearn.load_model("runs:/<run_id>/model")`), on l'écrit à l'emplacement de `MODEL_PATH`, puis on redémarre l'API. Aucune commande ne l'automatise encore.
-- **Prise en compte d'un nouveau modèle** : l'API charge le modèle une seule fois, au démarrage. Un nouveau modèle est servi après `docker compose restart api`, que le DAG lance en prod (ADR-0010).
+- **Prise en compte d'un nouveau modèle** : l'API charge le modèle une seule fois, au démarrage. Un nouveau modèle est servi après `docker compose restart api`, que le DAG lance en prod (ADR-0014).
 - **Abandonné par rapport à la première version de cet ADR** : la base `mlflow` sur PostgreSQL, les utilisateurs `commandes_user` et `mlflow_user`, le serveur MLflow intermédiaire pour les fichiers des modèles, et les alias `champion` / `challenger`.
 
 ### Points restant ouverts
@@ -174,7 +174,7 @@ La plateforme doit :
 |---|---|---|---|---|
 | Dev (sur son poste, `feat/*`, `dev`) | `docker-compose.dev.yml` + `.env.dev` | Construite, étape `dev` (avec pytest et ruff) | En mémoire par défaut ; MongoDB et ETL simulés avec le profil `etl` | `mongodb`, `etl-simulator` (profil `etl`) |
 | Test (`release/*`, `hotfix/*`) | `docker-compose.test.yml` + `.env.test` | Construite, étape `test`, identique à `prod` | MongoDB de test avec authentification, alimenté par l'ETL simulé | `mongodb`, `etl-simulator` |
-| Prod (`main`) | `docker-compose.prod.yml` + `.env.prod` | Publiée sur GitHub Container Registry par la CD, choisie par `APP_VERSION` | MongoDB de l'ERP, externe, en lecture seule (ADR-0009) | Airflow et sa base, `docker-proxy` (ADR-0010) |
+| Prod (`main`) | `docker-compose.prod.yml` + `.env.prod` | Publiée sur GitHub Container Registry par la CD, choisie par `APP_VERSION` | MongoDB de l'ERP, externe, en lecture seule (ADR-0013) | Airflow et sa base, `docker-proxy` (ADR-0014) |
 
 - **Un fichier complet par environnement**, plutôt qu'un fichier unique avec des profils ou des surcharges : les environnements n'ont ni les mêmes services ni la même origine d'image. Chaque fichier se lit seul et montre exactement ce qui tourne.
 - **La même image de la validation à la prod** : l'étape `test` du `Dockerfile` est identique à `prod`. Ce qui a été validé sur une release est ce qui part en production.
@@ -183,7 +183,7 @@ La plateforme doit :
 
 ### Conséquences
 
-- **`Dockerfile` multi-étapes** (Python 3.13, comme `requires-python`) : `base` installe les dépendances d'exécution et le code ; `dev` y ajoute `requirements-dev.txt` et tout le dépôt ; `test` et `prod` retirent pip et tournent avec `appuser` (UID 1000). La commande par défaut est `serve`, et le service `train` lance `train` à la demande (ADR-0008).
+- **`Dockerfile` multi-étapes** (Python 3.13, comme `requires-python`) : `base` installe les dépendances d'exécution et le code ; `dev` y ajoute `requirements-dev.txt` et tout le dépôt ; `test` et `prod` retirent pip et tournent avec `appuser` (UID 1000). La commande par défaut est `serve`, et le service `train` lance `train` à la demande (ADR-0012).
 - **`.dockerignore`** : exclut `.env` et `.env.*`, `.git/`, `.venv/`, `notebooks/`, les modèles, les runs MLflow et l'ETL simulé.
 - **Réglages communs recopiés** dans les trois fichiers (durcissement, volume, healthcheck) : une modification commune se fait dans les trois. C'est le prix de fichiers lisibles seuls.
 - **Écoute réseau** : dans le conteneur, l'API écoute sur `0.0.0.0` (la CLI utilise `127.0.0.1` par défaut, ce qui la rendrait injoignable depuis l'hôte). Les ports ne sont publiés que sur `127.0.0.1` (ADR-0004).
@@ -304,7 +304,7 @@ Une seule variable, `CANARY_PERCENT` (de 0 à 100, `0` par défaut), fixe la par
 - **Affectation d'une commande** : le canary répond si `zlib.crc32(order_id.encode()) % 100 < CANARY_PERCENT`. Une même commande tombe donc toujours du même côté. On utilise `crc32` et non `hash()` de Python, car `hash()` change à chaque démarrage du processus.
 - **Par commande, pas encore par utilisateur** : l'API ne connaît pas ses clients tant que l'authentification n'est pas en place (ADR-0007). Ensuite, la même formule s'appliquera à l'identifiant du client (`sub` du jeton), pour qu'un client voie toujours la même version.
 - **Changer d'étape** : modifier `CANARY_PERCENT` dans `.env.<environnement>` (et dans le GitHub Environment correspondant, ADR-0003), puis recréer l'API (`docker compose -f docker-compose.<environnement>.yml --env-file .env.<environnement> up -d api`). Il ne faut ni nouvelle image ni réentraînement. `docker compose restart api` ne suffit pas, car il garde les anciennes variables.
-- **Avant le canary, la qualité** : un nouveau modèle ne devient canary que s'il a un meilleur score que le stable sur le même jeu de test, tiré des données de l'ERP (ADR-0009, ADR-0010).
+- **Avant le canary, la qualité** : un nouveau modèle ne devient canary que s'il a un meilleur score que le stable sur le même jeu de test, tiré des données de l'ERP (ADR-0013, ADR-0014).
 - **Pendant le canary, le comportement réel** : sur ses commandes, le canary ne doit avoir ni plus d'erreurs ni plus de latence que le stable, et sa part de commandes éligibles ne doit pas s'écarter anormalement. **Le passage à 100 % est une décision manuelle**, prise après lecture des mesures.
 - **L'image de l'API**, elle, est remplacée en mode recreate (on change `APP_VERSION`, puis on lance `up -d`). Retour arrière : remettre l'`APP_VERSION` précédente, toujours disponible sur GitHub Container Registry. Un canary entre deux images demandera un reverse proxy, au passage sur le VPS.
 
@@ -320,15 +320,15 @@ Raisons :
 - **Cycle d'un modèle** :
   - `train` écrit le modèle promu à `CANARY_MODEL_PATH`, au lieu d'écraser le stable, et l'essai commence à 0 % ;
   - après la généralisation, le canary est copié à `MODEL_PATH`, et `CANARY_PERCENT` revient à 0. Il devient le stable du prochain essai ;
-  - le DAG de l'ADR-0010 sera adapté à ce fonctionnement.
-- **Chaque prédiction indique le modèle qui a répondu** : la réponse porte sa version (`model_version`), et un log par requête donne l'`order_id`, la version, la latence et l'erreur éventuelle. Comme l'API n'enregistre pas ses prédictions (ADR-0001), ce sont ces logs et le compteur `livraison_predictions_total`, par version du modèle et par décision (ADR-0011), qui servent à comparer les deux modèles.
+  - le DAG de l'ADR-0014 sera adapté à ce fonctionnement.
+- **Chaque prédiction indique le modèle qui a répondu** : la réponse porte sa version (`model_version`), et un log par requête donne l'`order_id`, la version, la latence et l'erreur éventuelle. Comme l'API n'enregistre pas ses prédictions (ADR-0001), ce sont ces logs et le compteur `livraison_predictions_total`, par version du modèle et par décision (ADR-0008), qui servent à comparer les deux modèles.
 - **`order_id` toujours présent** : il est facultatif dans `OrderEntity`, donc l'API en génère un (`uuid4`) s'il est absent, et le renvoie dans la réponse.
 - **La répartition est assemblée par la racine de composition** (`core/core.py`), qui charge les deux modèles. Le métier ne lit jamais la configuration lui-même.
 - **Tests** : pytest couvre 0 %, 100 %, et vérifie que la répartition à 10 % est stable pour un même `order_id`.
 - **Deux modèles en mémoire** pendant un essai : la consommation mémoire de l'API double pendant cette période.
 - **État de l'implémentation** :
   - **fait** : la répartition dans l'API (`CanaryPredict`, assemblé par `build_prediction_service`), les variables `CANARY_*` et le log par prédiction. Si `CANARY_PERCENT` > 0 mais qu'il n'y a pas de modèle canary, tout va au stable ;
-  - **reste à faire** : `train` et le DAG écrivent encore le modèle promu à `MODEL_PATH` (ADR-0010). En attendant, on dépose un canary en lançant `train` avec `MODEL_PATH` pointant vers `CANARY_MODEL_PATH`, sans comparaison avec le stable.
+  - **reste à faire** : `train` et le DAG écrivent encore le modèle promu à `MODEL_PATH` (ADR-0014). En attendant, on dépose un canary en lançant `train` avec `MODEL_PATH` pointant vers `CANARY_MODEL_PATH`, sans comparaison avec le stable.
 - **Limites assumées** :
   - avec peu de trafic, 10 % donnent peu de commandes, et l'essai doit durer assez longtemps pour être significatif ;
   - chaque changement de `CANARY_PERCENT` recrée l'API, ce qui la coupe quelques secondes.
@@ -355,12 +355,12 @@ L'ADR-0001 conclut que l'application n'a pas de base propre : ses seules donnée
 
 Ce qu'on sait :
 
-- **le MongoDB des analystes existe et est alimenté** : l'ERP y envoie ses commandes et leur label, dans un seul sens (ADR-0009) ;
+- **le MongoDB des analystes existe et est alimenté** : l'ERP y envoie ses commandes et leur label, dans un seul sens (ADR-0013) ;
 - **l'équipe peut en devenir administratrice** : l'alternant qui le maintient lui donne l'accès, ou lui transfère son compte à son départ ;
-- **le besoin est une lecture simple** : toutes les commandes labellisées, triées par date pour le jeu de test (ADR-0009). Aucune jointure, aucune mise à jour, aucune écriture par l'application ;
+- **le besoin est une lecture simple** : toutes les commandes labellisées, triées par date pour le jeu de test (ADR-0013). Aucune jointure, aucune mise à jour, aucune écriture par l'application ;
 - **le volume est petit** : quelques milliers de commandes, sur une machine (ADR-0003, ADR-0004).
 
-Cet ADR ne concerne pas les bases internes des outils : Airflow impose une base SQL pour ses métadonnées (ADR-0010), et MLflow stocke ses runs en fichiers (ADR-0002).
+Cet ADR ne concerne pas les bases internes des outils : Airflow impose une base SQL pour ses métadonnées (ADR-0014), et MLflow stocke ses runs en fichiers (ADR-0002).
 
 ### Options considérées
 
@@ -378,18 +378,18 @@ Cet ADR ne concerne pas les bases internes des outils : Airflow impose une base 
 
 Raisons :
 
-- **La base existe et le système est en place** : l'ERP l'alimente, l'ETL tourne, et `MongoOrderRepository` la lit déjà (ADR-0009). Une base relationnelle demanderait de copier ces commandes et de maintenir cette copie.
+- **La base existe et le système est en place** : l'ERP l'alimente, l'ETL tourne, et `MongoOrderRepository` la lit déjà (ADR-0013). Une base relationnelle demanderait de copier ces commandes et de maintenir cette copie.
 - **Nos besoins n'utilisent pas les atouts du relationnel** : l'application ne fait que lire des commandes labellisées. Sans prédictions stockées (ADR-0001), il n'y a ni jointure ni mise à jour transactionnelle à garantir.
 - **Isolée de l'ERP** : le lien va de l'ERP vers MongoDB, jamais dans l'autre sens. Lire cette base ne peut rien casser côté ERP.
-- **L'absence de schéma est compensée à la lecture** : chaque document est validé et converti en `OrderEntity`. Un document incomplet est écarté et compté, jamais utilisé en silence (ADR-0009).
+- **L'absence de schéma est compensée à la lecture** : chaque document est validé et converti en `OrderEntity`. Un document incomplet est écarté et compté, jamais utilisé en silence (ADR-0013).
 - **Un serveur de moins à exploiter** : pas de PostgreSQL applicatif à sécuriser, sauvegarder et mettre à jour.
 
 ### Conséquences
 
-- **Un seul moteur pour les données de l'application : MongoDB.** PostgreSQL n'existe dans le système que comme base interne d'Airflow (ADR-0010).
+- **Un seul moteur pour les données de l'application : MongoDB.** PostgreSQL n'existe dans le système que comme base interne d'Airflow (ADR-0014).
 - **Comptes MongoDB** (ADR-0007) : le compte administrateur, détenu par l'équipe après le transfert, sert uniquement à l'administration ; `training_reader`, en lecture seule, sert à l'entraînement.
 - **Validation obligatoire à la lecture**, dans `MongoOrderRepository` uniquement.
-- **Sauvegardes** : vérifier celles des analystes, sinon un `mongodump` quotidien (ADR-0007, ADR-0009).
+- **Sauvegardes** : vérifier celles des analystes, sinon un `mongodump` quotidien (ADR-0007, ADR-0013).
 - **Model Registry de MLflow** : s'il remplace un jour le stockage fichiers (ADR-0002), il demandera une base SQL, car MLflow ne prend pas MongoDB.
 
 ### Points restant ouverts
@@ -490,7 +490,7 @@ Ces choix s'accompagnent des mesures suivantes sur les entrées et les sorties.
 
 - **Clé d'API (dev)** : obligatoire sur toutes les routes métier (`/predict` et les suivantes), via l'en-tête `X-API-Key`. Elle est comparée en temps constant (`secrets.compare_digest`) aux clés autorisées. Une clé absente ou inconnue donne une réponse 401 sans détail.
 - **Jeton OAuth2 (prod)** : obligatoire sur les mêmes routes, via l'en-tête `Authorization: Bearer <jeton>`. L'API vérifie la signature du jeton avec les clés publiques du fournisseur d'identité (JWKS), ainsi que l'émetteur (`iss`), l'audience (`aud`), l'expiration (`exp`) et le périmètre requis (par exemple `predict`). Jeton absent, invalide ou expiré : 401. Périmètre insuffisant : 403. Les clients sont des machines, donc le flux OAuth2 utilisé est `client_credentials`.
-- **Routes publiques** : `/health` et `/health/ready` restent sans authentification dans les deux modes, car Docker et le reverse proxy s'en servent pour vérifier l'état du service. `/metrics` aussi, pour Prometheus (ADR-0011) : elle ne contient que des compteurs, et le reverse proxy ne l'expose pas sur Internet. L'interface du logisticien (ADR-0012) est un service à part, qui n'écoute que sur la machine.
+- **Routes publiques** : `/health` et `/health/ready` restent sans authentification dans les deux modes, car Docker et le reverse proxy s'en servent pour vérifier l'état du service. `/metrics` aussi, pour Prometheus (ADR-0008) : elle ne contient que des compteurs, et le reverse proxy ne l'expose pas sur Internet. L'interface du logisticien (ADR-0015) est un service à part, qui n'écoute que sur la machine.
 - **HTTPS** : sur le VPS, le reverse proxy (Caddy ou Traefik, ADR-0003) porte le certificat (Let's Encrypt) et redirige HTTP vers HTTPS. Le port de l'API n'est plus publié directement : seul le proxy est joignable. En local, HTTP sur `127.0.0.1` reste acceptable.
 - **Validation stricte** :
   - un schéma Pydantic dédié à l'API, distinct de l'entité du domaine `OrderEntity`, qui reste une dataclass sans dépendance à FastAPI ;
@@ -599,7 +599,70 @@ En dev, les commandes sont en mémoire par défaut (ADR-0001) : l'option A ne co
 
 ---
 
-## ADR-0008 — Où et comment exécuter l'entraînement du modèle
+## ADR-0008 — Comment superviser le système (Machine Learning et API de service)
+
+**Status :** Accepté
+**Date :** 05/12/2026
+
+### Contexte
+
+Jusqu'ici, le système ne s'observe que par morceaux :
+
+- **l'API** : `/health` (le processus vit) et `/health/ready` (un modèle est chargé), utilisés par le healthcheck Docker. Aucune mesure du trafic, des erreurs ni de la latence ;
+- **l'entraînement** : chaque run est dans MLflow, avec les métriques du nouveau modèle et celles du modèle en service (`champion_*`) ;
+- **l'orchestration** : l'historique des runs du DAG est dans l'interface d'Airflow ;
+- **le modèle en service** : rien ne montre comment il se comporte sur le vrai trafic. Pendant un canary (ADR-0005), on ne peut comparer les deux versions que dans les logs.
+
+Il faut savoir, sans lire les logs : si l'API répond, si elle répond vite et sans erreur, si un modèle est chargé, et si les décisions du modèle restent dans l'ordre de grandeur habituel.
+
+### Options considérées
+
+| Option | Avantage | Inconvénient |
+|---|---|---|
+| A. Logs seulement | Rien à ajouter | Rien n'alerte : il faut chercher le problème après coup. Aucune courbe |
+| B. Métriques au format Prometheus (`/metrics`), collectées par Prometheus, avec des règles d'alerte | Standard ouvert, auto-hébergé, gratuit. Requêtes et alertes sur les mêmes données. Tourne dans le même compose | Un service de plus. L'envoi des alertes demande un Alertmanager |
+| C. Service managé (Datadog, Grafana Cloud, Azure Monitor) | Tableaux de bord et alertes prêts à l'emploi | Payant au volume, données envoyées hors de la machine, écarté par l'ADR-0004 |
+
+### Décision
+
+**Option B : l'API expose `/metrics` au format Prometheus, et un service Prometheus la collecte et évalue des règles d'alerte.**
+
+| Ce qui est surveillé | Comment | Alerte (`monitoring/alerts.yml`) |
+|---|---|---|
+| L'API est joignable | `up{job="api"}` | `ApiInjoignable` après 2 minutes |
+| Un modèle est chargé | `livraison_model_loaded` | `ModeleNonCharge` après 5 minutes |
+| Erreurs de `/predict` | `livraison_http_requests_total` par route, méthode et statut | `TauxErreursEleve` au-delà de 5 % de 5xx pendant 10 minutes |
+| Latence de `/predict` | `livraison_http_request_duration_seconds_sum` / `_count` | `PredictionLente` au-delà de 500 ms en moyenne pendant 10 minutes |
+| Comportement du modèle | `livraison_predictions_total` par `model_version` et décision ; règle `livraison:part_eligibles:1h` | `PartEligiblesAnormale` si la part de commandes éligibles sort de 20-90 % pendant 1 heure |
+| Flux temps réel (ADR-0015) | `livraison_express_publications_total` par résultat (`ok`, `error`) | `PublicationExpressEnEchec` dès qu'une publication échoue pendant 5 minutes |
+| Entraînement | MLflow (métriques de chaque run, comparaison au champion) | aucune |
+| Orchestration | Interface d'Airflow, deux relances automatiques par tâche (ADR-0014) | aucune |
+
+Raisons :
+
+- **Le modèle est surveillé, pas seulement l'API.** Compter les prédictions par version et par décision montre une dérive (part d'éligibles inhabituelle) et sert directement au canary : les deux versions se comparent sur la même requête.
+- **Aucune dépendance de plus dans l'application** : `ApiMetrics` (`api/api_metrics.py`) écrit le format texte de Prometheus en quelques lignes.
+- **Tout reste sur la machine**, comme le reste de la pile (ADR-0004), sans coût.
+
+### Conséquences
+
+- **`/metrics` est publique, comme `/health`** : elle ne contient que des compteurs, aucune commande ni aucune clé. Le reverse proxy du VPS ne devra pas l'exposer sur Internet.
+- **Labels à nombre fini** : la route est le modèle de route (`/predict`), jamais le chemin brut, pour qu'une rafale d'URL inconnues ne crée pas des milliers de séries.
+- **Compteurs en mémoire** : ils repartent de zéro au redémarrage de l'API ; `rate()` de Prometheus gère cette remise à zéro.
+- **Prometheus** tourne en prod (`docker-compose.prod.yml`) et en dev avec le profil `monitoring` ; interface sur `127.0.0.1:9090`, rétention de 15 jours.
+- **Les alertes s'affichent dans Prometheus** (onglet *Alerts*) mais ne sont envoyées à personne.
+
+### Points restant ouverts
+
+- **Envoi des alertes** (e-mail, messagerie) avec un Alertmanager, au passage sur le VPS.
+- **Tableaux de bord** Grafana.
+- **Échec du DAG Airflow** : alerte à brancher (métriques StatsD d'Airflow, ou e-mail d'échec de tâche).
+- **Dérive par variable** (distance, météo…) : comparer la distribution des commandes reçues à celle des données d'entraînement.
+- **Seuils** des alertes à ajuster au trafic réel.
+
+---
+
+## ADR-0012 — Où et comment exécuter l'entraînement du modèle
 
 **Status :** Accepté
 **Date :** 26/10/2026
@@ -650,7 +713,7 @@ L'entraînement doit :
 
 ---
 
-## ADR-0009 — Quelle base de l'ERP utiliser comme source des données d'entraînement
+## ADR-0013 — Quelle base de l'ERP utiliser comme source des données d'entraînement
 
 **Status :** Accepté
 **Date :** 29/10/2026
@@ -715,7 +778,7 @@ Ce MongoDB est celui des analystes : ce n'est pas une base de l'ERP, il en reço
 1. l'ETL de l'ERP ajoute les nouvelles commandes labellisées dans MongoDB ;
 2. `train` lit toutes les commandes labellisées et entraîne un nouveau modèle ;
 3. le nouveau modèle et le modèle en service (`champion`) sont évalués **sur le même jeu de test** : les commandes les plus récentes, qui n'ont servi à entraîner aucun des deux ;
-4. si le nouveau modèle a un meilleur score, il remplace le modèle en service (ADR-0010). Sinon, le modèle en service est conservé, et le prochain entraînement se fera avec les nouvelles données de l'ETL.
+4. si le nouveau modèle a un meilleur score, il remplace le modèle en service (ADR-0014). Sinon, le modèle en service est conservé, et le prochain entraînement se fera avec les nouvelles données de l'ETL.
 
 Comparer deux scores mesurés sur des jeux de test différents ne prouve rien : les nouvelles données peuvent simplement être plus faciles ou plus difficiles à prédire. D'où l'étape 3.
 
@@ -740,7 +803,7 @@ Comparer deux scores mesurés sur des jeux de test différents ne prouve rien : 
 - **Choix par configuration** : la variable `TRAINING_SOURCE_URL` (`memory://` ou `mongodb://hôte:27017/livraison_express`) choisit l'implémentation dans la racine de composition `core/core.py` (`build_order_repository`). En dev, la source reste en mémoire.
 - **Validation à la lecture** : MongoDB n'impose aucun schéma. Chaque document est converti en `OrderEntity` : un champ absent, `null` ou de mauvais type écarte le document, compté dans les logs, jamais utilisé en silence. Les documents sans label (`express_eligible`) ne servent pas à l'entraînement.
 - **Conversion des dates** : `order_date` est lu en `datetime` et ramené à une date pour choisir les commandes les plus récentes du jeu de test.
-- **Comparaison et promotion** (implémentées, voir ADR-0010) : `train` évalue le modèle en service sur le jeu de test du nouveau modèle, et ne remplace le modèle que si le nouveau est meilleur (`PromotionPolicy`). Pour les commandes de l'ERP, le jeu de test est fait des 20 % de commandes arrivées en dernier (`ChronologicalTrainTestSplitter`) : elles sont toujours plus récentes que celles qui ont entraîné le modèle en service.
+- **Comparaison et promotion** (implémentées, voir ADR-0014) : `train` évalue le modèle en service sur le jeu de test du nouveau modèle, et ne remplace le modèle que si le nouveau est meilleur (`PromotionPolicy`). Pour les commandes de l'ERP, le jeu de test est fait des 20 % de commandes arrivées en dernier (`ChronologicalTrainTestSplitter`) : elles sont toujours plus récentes que celles qui ont entraîné le modèle en service.
 - **Sécurité, dans la continuité de l'ADR-0007** :
   - un compte MongoDB en lecture seule sur `livraison_express.orders` pour l'entraînement (rôle `read`), créé par l'équipe avec le compte administrateur transmis par l'alternant ;
   - l'authentification MongoDB activée en CI et en prod ;
@@ -761,21 +824,21 @@ Comparer deux scores mesurés sur des jeux de test différents ne prouve rien : 
 
 ---
 
-## ADR-0010 — Comment orchestrer le réentraînement du modèle
+## ADR-0014 — Comment orchestrer le réentraînement du modèle
 
 **Status :** Accepté
 **Date :** 29/10/2026
 
 ### Contexte
 
-L'ETL de l'ERP ajoute en continu des commandes labellisées dans MongoDB (ADR-0009). Le modèle doit être réentraîné quand assez de nouvelles commandes sont arrivées, avec l'image de prod, puis remplacer le modèle en service seulement s'il est meilleur sur le même jeu de test.
+L'ETL de l'ERP ajoute en continu des commandes labellisées dans MongoDB (ADR-0013). Le modèle doit être réentraîné quand assez de nouvelles commandes sont arrivées, avec l'image de prod, puis remplacer le modèle en service seulement s'il est meilleur sur le même jeu de test.
 
 Aujourd'hui, `train` se lance à la main (`docker compose run --rm train`). Il ne se compare à rien et écrase le modèle en service. L'API ne charge le modèle qu'au démarrage : un nouveau modèle n'est servi qu'après un redémarrage.
 
 Contraintes :
 
 - **une seule machine**, sans orchestrateur de conteneurs (ADR-0003) ;
-- l'entraînement doit tourner **dans l'image de l'application**, pas dans l'orchestrateur : mêmes dépendances, même code qu'en prod (ADR-0008) ;
+- l'entraînement doit tourner **dans l'image de l'application**, pas dans l'orchestrateur : mêmes dépendances, même code qu'en prod (ADR-0012) ;
 - les échecs doivent être visibles et relancés, et chaque exécution doit laisser une trace.
 
 ### Options considérées
@@ -829,70 +892,7 @@ Raisons :
 
 ---
 
-## ADR-0011 — Comment superviser le système (Machine Learning et API de service)
-
-**Status :** Accepté
-**Date :** 05/12/2026
-
-### Contexte
-
-Jusqu'ici, le système ne s'observe que par morceaux :
-
-- **l'API** : `/health` (le processus vit) et `/health/ready` (un modèle est chargé), utilisés par le healthcheck Docker. Aucune mesure du trafic, des erreurs ni de la latence ;
-- **l'entraînement** : chaque run est dans MLflow, avec les métriques du nouveau modèle et celles du modèle en service (`champion_*`) ;
-- **l'orchestration** : l'historique des runs du DAG est dans l'interface d'Airflow ;
-- **le modèle en service** : rien ne montre comment il se comporte sur le vrai trafic. Pendant un canary (ADR-0005), on ne peut comparer les deux versions que dans les logs.
-
-Il faut savoir, sans lire les logs : si l'API répond, si elle répond vite et sans erreur, si un modèle est chargé, et si les décisions du modèle restent dans l'ordre de grandeur habituel.
-
-### Options considérées
-
-| Option | Avantage | Inconvénient |
-|---|---|---|
-| A. Logs seulement | Rien à ajouter | Rien n'alerte : il faut chercher le problème après coup. Aucune courbe |
-| B. Métriques au format Prometheus (`/metrics`), collectées par Prometheus, avec des règles d'alerte | Standard ouvert, auto-hébergé, gratuit. Requêtes et alertes sur les mêmes données. Tourne dans le même compose | Un service de plus. L'envoi des alertes demande un Alertmanager |
-| C. Service managé (Datadog, Grafana Cloud, Azure Monitor) | Tableaux de bord et alertes prêts à l'emploi | Payant au volume, données envoyées hors de la machine, écarté par l'ADR-0004 |
-
-### Décision
-
-**Option B : l'API expose `/metrics` au format Prometheus, et un service Prometheus la collecte et évalue des règles d'alerte.**
-
-| Ce qui est surveillé | Comment | Alerte (`monitoring/alerts.yml`) |
-|---|---|---|
-| L'API est joignable | `up{job="api"}` | `ApiInjoignable` après 2 minutes |
-| Un modèle est chargé | `livraison_model_loaded` | `ModeleNonCharge` après 5 minutes |
-| Erreurs de `/predict` | `livraison_http_requests_total` par route, méthode et statut | `TauxErreursEleve` au-delà de 5 % de 5xx pendant 10 minutes |
-| Latence de `/predict` | `livraison_http_request_duration_seconds_sum` / `_count` | `PredictionLente` au-delà de 500 ms en moyenne pendant 10 minutes |
-| Comportement du modèle | `livraison_predictions_total` par `model_version` et décision ; règle `livraison:part_eligibles:1h` | `PartEligiblesAnormale` si la part de commandes éligibles sort de 20-90 % pendant 1 heure |
-| Flux temps réel (ADR-0012) | `livraison_express_publications_total` par résultat (`ok`, `error`) | `PublicationExpressEnEchec` dès qu'une publication échoue pendant 5 minutes |
-| Entraînement | MLflow (métriques de chaque run, comparaison au champion) | aucune |
-| Orchestration | Interface d'Airflow, deux relances automatiques par tâche (ADR-0010) | aucune |
-
-Raisons :
-
-- **Le modèle est surveillé, pas seulement l'API.** Compter les prédictions par version et par décision montre une dérive (part d'éligibles inhabituelle) et sert directement au canary : les deux versions se comparent sur la même requête.
-- **Aucune dépendance de plus dans l'application** : `ApiMetrics` (`api/api_metrics.py`) écrit le format texte de Prometheus en quelques lignes.
-- **Tout reste sur la machine**, comme le reste de la pile (ADR-0004), sans coût.
-
-### Conséquences
-
-- **`/metrics` est publique, comme `/health`** : elle ne contient que des compteurs, aucune commande ni aucune clé. Le reverse proxy du VPS ne devra pas l'exposer sur Internet.
-- **Labels à nombre fini** : la route est le modèle de route (`/predict`), jamais le chemin brut, pour qu'une rafale d'URL inconnues ne crée pas des milliers de séries.
-- **Compteurs en mémoire** : ils repartent de zéro au redémarrage de l'API ; `rate()` de Prometheus gère cette remise à zéro.
-- **Prometheus** tourne en prod (`docker-compose.prod.yml`) et en dev avec le profil `monitoring` ; interface sur `127.0.0.1:9090`, rétention de 15 jours.
-- **Les alertes s'affichent dans Prometheus** (onglet *Alerts*) mais ne sont envoyées à personne.
-
-### Points restant ouverts
-
-- **Envoi des alertes** (e-mail, messagerie) avec un Alertmanager, au passage sur le VPS.
-- **Tableaux de bord** Grafana.
-- **Échec du DAG Airflow** : alerte à brancher (métriques StatsD d'Airflow, ou e-mail d'échec de tâche).
-- **Dérive par variable** (distance, météo…) : comparer la distribution des commandes reçues à celle des données d'entraînement.
-- **Seuils** des alertes à ajuster au trafic réel.
-
----
-
-## ADR-0012 — Comment notifier un logisticien en temps réel
+## ADR-0015 — Comment notifier un logisticien en temps réel
 
 **Status :** Accepté
 **Date :** 05/12/2026
@@ -930,7 +930,7 @@ flowchart LR
 - **File** : `commandes_express`, durable et de type quorum, comme dans le cours.
 - **Consommateur** (`ExpressOrderConsumer`, commande `python -m app logisticien`, service `logisticien` des composes) : il lit la file et affiche les commandes à préparer sur une page web (`http://127.0.0.1:8090`). **Un message n'est acquitté que lorsque le logisticien clique « Préparée ».** C'est la seule différence avec le code du cours (`auto_ack=True`), et elle est voulue : tant qu'une commande n'est pas préparée, elle reste dans RabbitMQ, et elle revient si l'interface redémarre.
 - **Message illisible** : rejeté sans être remis en file, pour ne pas boucler dessus.
-- **Échec de publication** : la prédiction est quand même renvoyée au client ; l'échec est journalisé et compté (`livraison_express_publications_total{result="error"}`, alerte `PublicationExpressEnEchec`, ADR-0011).
+- **Échec de publication** : la prédiction est quand même renvoyée au client ; l'échec est journalisé et compté (`livraison_express_publications_total{result="error"}`, alerte `PublicationExpressEnEchec`, ADR-0008).
 
 Raisons :
 

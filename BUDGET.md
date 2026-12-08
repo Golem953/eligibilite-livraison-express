@@ -10,8 +10,8 @@ Mémoire estimée de chaque conteneur de `docker-compose.prod.yml`, en fonctionn
 |---|---|---|
 | `api` | 0,3 Go | modèle scikit-learn chargé en mémoire ; × 2 pendant un canary (ADR-0005) |
 | `mlflow` | 0,3 Go | interface seulement |
-| `prometheus` | 0,2 Go | 15 jours de rétention (ADR-0011) |
-| `rabbitmq`, `logisticien` | 0,3 Go | flux des commandes express (ADR-0012) |
+| `prometheus` | 0,2 Go | 15 jours de rétention (ADR-0008) |
+| `rabbitmq`, `logisticien` | 0,3 Go | flux des commandes express (ADR-0015) |
 | Airflow : `airflow-apiserver`, `airflow-scheduler`, `airflow-dag-processor` | 2 à 2,5 Go | le plus gros poste |
 | `airflow-postgres`, `docker-proxy` | 0,2 Go | |
 | `train`, la nuit seulement | 0,5 à 1 Go | données d'entraînement chargées en mémoire |
@@ -61,7 +61,7 @@ L'écart vient presque entièrement d'Airflow managé : c'est un argument de plu
 
 ## 3. Coût humain
 
-Le VPS n'est pas « gratuit » en temps : mises à jour du système et des images, surveillance des alertes (ADR-0011), vérification des sauvegardes.
+Le VPS n'est pas « gratuit » en temps : mises à jour du système et des images, surveillance des alertes (ADR-0008), vérification des sauvegardes.
 
 | Tâche | Temps estimé |
 |---|---|

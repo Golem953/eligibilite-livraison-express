@@ -1,4 +1,4 @@
-"""Consommateur de la file `commandes_express` : les livraisons express à préparer (ADR-0012).
+"""Consommateur de la file `commandes_express` : les livraisons express à préparer (ADR-0015).
 
 Un message n'est acquitté auprès de RabbitMQ que lorsque le logisticien marque la
 commande « préparée ». Tant qu'il ne l'est pas, il reste dans la file : si l'interface

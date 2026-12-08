@@ -51,7 +51,7 @@ jobs:
     name: Tests (pytest)
     runs-on: ubuntu-24.04
     # MongoDB jetable : les tests de contrat du repository et du labelliseur tournent
-    # aussi sur une vraie base (ADR-0009). Série 7.0 et non 8.x comme les composes :
+    # aussi sur une vraie base (ADR-0013). Série 7.0 et non 8.x comme les composes :
     # MongoDB 8.x refuse de démarrer sur le noyau Linux des runners (6.19 et plus,
     # SERVER-121912). Les tests n'utilisent que des opérations identiques en 7.0.
     services:
@@ -65,7 +65,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       # RabbitMQ jetable, même image que les composes : publication et consommation des
-      # commandes express de bout en bout (ADR-0012).
+      # commandes express de bout en bout (ADR-0015).
       rabbitmq:
         image: rabbitmq:4.4.1-management@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52
         env:

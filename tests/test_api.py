@@ -37,7 +37,7 @@ def client_with_model(fake_model, settings_with_key):
 
 
 def test_api_does_not_import_training_code():
-    """ADR-0008 : l'API n'importe ni MLflow ni le code d'entraînement.
+    """ADR-0012 : l'API n'importe ni MLflow ni le code d'entraînement.
 
     Lancé dans un processus séparé, car d'autres tests ont déjà importé MLflow.
     """
@@ -198,7 +198,7 @@ def test_unexpected_error_hides_internal_details(settings_with_key, order):
     assert response.json() == {"code": "internal_error", "message": "Erreur interne"}
 
 
-# --- Monitoring (ADR-0011) ---
+# --- Monitoring (ADR-0008) ---
 
 
 def test_metrics_count_requests_and_predictions_by_model_version(client_with_model, order):
@@ -216,7 +216,7 @@ def test_metrics_report_a_missing_model(client):
     assert "livraison_model_loaded 0" in client.get("/metrics").text
 
 
-# --- Publication des commandes express (ADR-0012) ---
+# --- Publication des commandes express (ADR-0015) ---
 
 
 class RecordingPublisher(ExpressPublisherInterface):

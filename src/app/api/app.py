@@ -1,7 +1,7 @@
 """API HTTP de livraison express : prédiction, santé et métriques.
 
 Chaque commande éligible à l'express est aussi publiée dans RabbitMQ pour le logisticien
-(ADR-0012).
+(ADR-0015).
 """
 
 from __future__ import annotations
@@ -165,7 +165,7 @@ def create_app(
     def export_metrics() -> str:
         """Métriques au format Prometheus. Publique comme /health : des compteurs, aucune donnée.
 
-        Le reverse proxy ne doit pas l'exposer sur Internet (ADR-0011).
+        Le reverse proxy ne doit pas l'exposer sur Internet (ADR-0008).
         """
         return metrics.render()
 
