@@ -72,7 +72,7 @@ Le VPS n'est pas « gratuit » en temps : mises à jour du système et des image
 | Test de restauration des sauvegardes | 1 h par trimestre |
 | **Total** | **≈ 2 à 3 h par mois** |
 
-Le cloud managé réduit ce temps (pas de système à mettre à jour), mais pas assez pour compenser ≈ 420 € par mois sur un projet de cette taille.
+Le cloud managé réduit ce temps (pas de système à mettre à jour), mais pas assez pour compenser ≈ 410 € par mois sur un projet de cette taille.
 
 ## 4. Synthèse
 

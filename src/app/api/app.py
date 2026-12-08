@@ -160,6 +160,13 @@ def create_app(
             span.set_attribute("order_id", prediction.order_id)
             span.set_attribute("model_version", prediction.model_version)
             span.set_attribute("decision", prediction.decision)
+            # Une ligne par prédiction, avec le trace_id : on la retrouve depuis Jaeger (ADR-0010).
+            logger.info(
+                "Prédiction servie (order_id=%s, model_version=%s, decision=%s)",
+                prediction.order_id,
+                prediction.model_version,
+                prediction.decision,
+            )
         metrics.record_prediction(
             prediction.model_version, prediction.decision, prediction.probability
         )

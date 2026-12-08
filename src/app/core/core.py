@@ -56,6 +56,10 @@ def configure_logging(settings: Settings, service: str = "app") -> None:
         file_handler.setFormatter(json_formatter)  # toujours JSON : c'est Logstash qui lit
         handlers.append(file_handler)
     logging.basicConfig(level=settings.log_level, handlers=handlers, force=True)
+    # Bibliothèques très bavardes en DEBUG (connexions RabbitMQ, envoi des traces) : leurs
+    # détails noieraient les logs de l'application dans Kibana.
+    for noisy in ("pika", "urllib3"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
 def build_prediction_service(settings: Settings) -> MLPredict | CanaryPredict | None:

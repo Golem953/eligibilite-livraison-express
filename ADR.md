@@ -245,7 +245,7 @@ L'application ne tourne aujourd'hui que sur le poste du développeur. Il n'exist
 
 - **En local, rien ne doit être joignable depuis le réseau.** Les ports publiés par le compose (API 8000, MLflow 5000, Airflow 8080) doivent n'écouter que sur la machine (`127.0.0.1:8000:8000`). Sinon, un portable connecté à un réseau Wi-Fi partagé les exposerait (ADR-0007). Hors Docker, `serve` écoute déjà sur `127.0.0.1` par défaut.
 - **Sur le VPS** : choisir un hébergeur européen (données hébergées dans l'Union européenne), durcir le serveur (ADR-0007) et réserver un nom de domaine pour le certificat HTTPS (ADR-0007).
-- **Dimensionnement indicatif du VPS**, 4 vCPU et 8 Go de mémoire : Airflow (2 à 2,5 Go), l'API, MLflow, Prometheus et l'entraînement de nuit, qui charge les données en mémoire. Détail par conteneur et coûts comparés (local, VPS, cloud managé) : [BUDGET.md](BUDGET.md).
+- **Dimensionnement indicatif du VPS**, 4 vCPU et 16 Go de mémoire : Airflow (2 à 2,5 Go), la stack ELK des logs (≈ 2 Go), l'API, MLflow, Prometheus, Jaeger, RabbitMQ et l'entraînement de nuit, qui charge les données en mémoire. Détail par conteneur et coûts comparés (local, VPS, cloud managé) : [BUDGET.md](BUDGET.md).
 - **Pas de garantie de disponibilité** : acceptable à ce stade du projet.
 
 ### Points restant ouverts

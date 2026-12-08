@@ -602,7 +602,7 @@ Ce qui est en place : source MongoDB, réentraînement orchestré par Airflow av
 1. le modèle servi est un fichier, sans Model Registry ; la version vient de la configuration (ADR-0002) ;
 2. le déploiement sur la machine de prod reste manuel : la CD publie l'image sans la déployer (ADR-0003) ;
 3. pas encore d'OAuth2, de HTTPS ni de limite de débit : ils arriveront avec le reverse proxy du VPS (ADR-0007) ;
-4. les alertes s'affichent dans Prometheus sans être envoyées, et la dérive n'est suivie que par la part de commandes éligibles (ADR-0008) ;
+4. les alertes s'affichent dans Prometheus sans être envoyées ; la dérive des données (PSI) n'est visible que dans MLflow et dans les logs, sans alerte Prometheus (ADR-0008, ADR-0011) ;
 5. l'interface du logisticien n'a pas d'authentification et ne gère qu'une file pour tous les secteurs (ADR-0015) ;
 6. l'API n'enregistre pas ses prédictions : pas d'audit ni de mesure de la qualité sur le trafic réel (ADR-0001).
 
