@@ -108,7 +108,7 @@ Les fichiers `.env.dev`, `.env.test` et `.env.prod`, lus par `docker-compose.dev
 Pour lancer un environnement sur un poste, copiez son modèle et remplissez-le avec les variables de l'Environment GitHub et les secrets transmis par l'équipe (un secret GitHub ne se relit jamais) :
 
 ```powershell
-Copy-Item .env.prod.example .env.prod   # puis remplir les valeurs
+Copy-Item .env.prod.example .env.prod   # tel quel sur un poste ; secrets à changer sur un serveur
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 ```
 
