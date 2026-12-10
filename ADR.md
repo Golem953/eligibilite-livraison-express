@@ -245,7 +245,7 @@ L'application ne tourne aujourd'hui que sur le poste du développeur. Il n'exist
 
 - **En local, rien ne doit être joignable depuis le réseau.** Les ports publiés par le compose (API 8000, MLflow 5000, Airflow 8080) doivent n'écouter que sur la machine (`127.0.0.1:8000:8000`). Sinon, un portable connecté à un réseau Wi-Fi partagé les exposerait (ADR-0007). Hors Docker, `serve` écoute déjà sur `127.0.0.1` par défaut.
 - **Sur le VPS** : choisir un hébergeur européen (données hébergées dans l'Union européenne), durcir le serveur (ADR-0007) et réserver un nom de domaine pour le certificat HTTPS (ADR-0007).
-- **Dimensionnement indicatif du VPS**, 4 vCPU et 16 Go de mémoire : Airflow (2 à 2,5 Go), la stack ELK des logs (≈ 2 Go), l'API, MLflow, Prometheus, Jaeger, RabbitMQ et l'entraînement de nuit, qui charge les données en mémoire. Détail par conteneur et coûts comparés (local, VPS, cloud managé) : [BUDGET.md](BUDGET.md).
+- **Dimensionnement indicatif du VPS**, 4 vCPU et 8 Go de mémoire : Airflow (2 à 2,5 Go), Traceway (≈ 1,5 Go), l'API, MLflow, RabbitMQ et l'entraînement de nuit, qui charge les données en mémoire. Détail par conteneur et coûts comparés : [BUDGET.md](BUDGET.md).
 - **Pas de garantie de disponibilité** : acceptable à ce stade du projet.
 
 ### Points restant ouverts
@@ -321,7 +321,7 @@ Raisons :
   - `train` écrit le modèle promu à `CANARY_MODEL_PATH`, au lieu d'écraser le stable, et l'essai commence à 0 % ;
   - après la généralisation, le canary est copié à `MODEL_PATH`, et `CANARY_PERCENT` revient à 0. Il devient le stable du prochain essai ;
   - le DAG de l'ADR-0014 sera adapté à ce fonctionnement.
-- **Chaque prédiction indique le modèle qui a répondu** : la réponse porte sa version (`model_version`), et un log par requête donne l'`order_id`, la version, la latence et l'erreur éventuelle. Comme l'API n'enregistre pas ses prédictions (ADR-0001), ce sont ces logs et le compteur `livraison_predictions_total`, par version du modèle et par décision (ADR-0008), qui servent à comparer les deux modèles.
+- **Chaque prédiction indique le modèle qui a répondu** : la réponse porte sa version (`model_version`), et un log par requête donne l'`order_id`, la version, la latence et l'erreur éventuelle. Comme l'API n'enregistre pas ses prédictions (ADR-0001), ce sont ces logs et le compteur `livraison.predictions` de Traceway, par version du modèle et par décision (ADR-0008), qui servent à comparer les deux modèles.
 - **`order_id` toujours présent** : il est facultatif dans `OrderEntity`, donc l'API en génère un (`uuid4`) s'il est absent, et le renvoie dans la réponse.
 - **La répartition est assemblée par la racine de composition** (`core/core.py`), qui charge les deux modèles. Le métier ne lit jamais la configuration lui-même.
 - **Tests** : pytest couvre 0 %, 100 %, et vérifie que la répartition à 10 % est stable pour un même `order_id`.
@@ -490,7 +490,7 @@ Ces choix s'accompagnent des mesures suivantes sur les entrées et les sorties.
 
 - **Clé d'API (dev)** : obligatoire sur toutes les routes métier (`/predict` et les suivantes), via l'en-tête `X-API-Key`. Elle est comparée en temps constant (`secrets.compare_digest`) aux clés autorisées. Une clé absente ou inconnue donne une réponse 401 sans détail.
 - **Jeton OAuth2 (prod)** : obligatoire sur les mêmes routes, via l'en-tête `Authorization: Bearer <jeton>`. L'API vérifie la signature du jeton avec les clés publiques du fournisseur d'identité (JWKS), ainsi que l'émetteur (`iss`), l'audience (`aud`), l'expiration (`exp`) et le périmètre requis (par exemple `predict`). Jeton absent, invalide ou expiré : 401. Périmètre insuffisant : 403. Les clients sont des machines, donc le flux OAuth2 utilisé est `client_credentials`.
-- **Routes publiques** : `/health` et `/health/ready` restent sans authentification dans les deux modes, car Docker et le reverse proxy s'en servent pour vérifier l'état du service. `/metrics` aussi, pour Prometheus (ADR-0008) : elle ne contient que des compteurs, et le reverse proxy ne l'expose pas sur Internet. L'interface du logisticien (ADR-0015) est un service à part, qui n'écoute que sur la machine.
+- **Routes publiques** : `/health` et `/health/ready` restent sans authentification dans les deux modes, car Docker, le reverse proxy et la sonde de Traceway (ADR-0008) s'en servent pour vérifier l'état du service. L'interface du logisticien (ADR-0015) est un service à part, qui n'écoute que sur la machine.
 - **HTTPS** : sur le VPS, le reverse proxy (Caddy ou Traefik, ADR-0003) porte le certificat (Let's Encrypt) et redirige HTTP vers HTTPS. Le port de l'API n'est plus publié directement : seul le proxy est joignable. En local, HTTP sur `127.0.0.1` reste acceptable.
 - **Validation stricte** :
   - un schéma Pydantic dédié à l'API, distinct de l'entité du domaine `OrderEntity`, qui reste une dataclass sans dépendance à FastAPI ;
@@ -603,74 +603,77 @@ En dev, les commandes sont en mémoire par défaut (ADR-0001) : l'option A ne co
 
 **Status :** Accepté
 **Date :** 05/12/2026
-**Révision :** 08/12/2026. Recentré sur les métriques (cours 7) : SLI et SLO de `/predict`, histogrammes de latence et de probabilité. Les traces, les logs et la performance du ML ont leur propre ADR (0009, 0010, 0011).
+**Révision :** 10/12/2026. **Traceway**, plateforme tout-en-un, remplace Prometheus pour les métriques, Jaeger pour les traces (ADR-0009) et la stack ELK pour les logs (ADR-0010). La décision d'ensemble est justifiée ici ; les ADR 0009 à 0011 en tirent les conséquences pour chaque signal.
 
 ### Contexte
 
-Le cours 7 distingue trois outils d'observation : la **métrique** (précision faible, sert à alerter), la **trace** et le **journal** (précision élevée, servent à identifier la cause). Cet ADR traite la métrique : des séries temporelles numériques (compteurs, jauges, histogrammes), peu volumineuses, faciles à agréger, faites pour la surveillance continue et les alertes sur seuil.
-
-Avant cet ADR, l'API n'exposait que `/health` et `/health/ready`, utilisés par le healthcheck Docker : aucune mesure du trafic, des erreurs ni de la latence, et aucun objectif de qualité de service.
+Le cours 7 distingue trois outils d'observation : la **métrique** (précision faible, sert à alerter), la **trace** et le **journal** (précision élevée, servent à identifier la cause), et recommande de les relier entre eux par le `trace_id`. Cet ADR traite la métrique, et le choix de l'outil commun aux trois signaux.
 
 Ce qu'il faut savoir sans lire un seul log :
 
 - l'API répond-elle, sans erreur et assez vite ?
-- un modèle est-il chargé ?
 - les décisions du modèle restent-elles dans l'ordre de grandeur habituel ?
 - les commandes express partent-elles bien vers le logisticien (ADR-0015) ?
+
+La première version de ces ADR suivait le cours outil par outil : Prometheus (métriques), Jaeger (traces), Elasticsearch, Logstash et Kibana (logs). Cinq services, quatre interfaces, environ 2,5 Go de mémoire, et le lien entre un log et sa trace à faire soi-même (copier un `trace_id` de Jaeger vers Kibana).
 
 ### Options considérées
 
 | Option | Avantage | Inconvénient |
 |---|---|---|
-| A. Logs seulement | Rien à ajouter | Rien n'alerte : il faut chercher le problème après coup. Volume élevé pour une simple courbe |
-| B. **Prometheus** : l'API expose `/metrics`, Prometheus la collecte et évalue des règles d'alerte | Standard ouvert présenté au cours, auto-hébergé, gratuit. Requêtes, SLI et alertes sur les mêmes données | Un service de plus. L'envoi des alertes demande un Alertmanager |
-| C. Service managé (Datadog, Grafana Cloud, Azure Monitor) | Tableaux de bord et alertes prêts à l'emploi | Payant au volume, données envoyées hors de la machine, écarté par l'ADR-0004 |
+| A. Un outil par signal, ceux du cours : Prometheus, Jaeger, ELK | Outils standard, présentés au cours | 5 services et 4 interfaces à exploiter ; ≈ 2,5 Go de mémoire ; corrélation manuelle entre métriques, traces et logs ; alertes et SLO seulement côté métriques |
+| B. **Traceway**, plateforme tout-en-un auto-hébergée | Traces, logs et métriques dans une seule interface, reliés par `trace_id`. Alertes (seuils, taux d'erreur, latence p95/p99, absence de données) et SLO avec *burn rate*. Reçoit tout en OTLP, le standard déjà utilisé par l'application. Un seul conteneur (DuckDB embarqué), ≈ 1,5 Go. Licence MIT | S'écarte des outils du cours ; projet récent (version 2.1.18) ; alertes et SLO configurés dans l'interface, pas dans des fichiers du dépôt |
+| C. Grafana avec Loki, Tempo et Prometheus | Tout-en-un dans une interface, très répandu | Quatre services à exploiter, configuration plus lourde |
+| D. Service managé (Datadog, Grafana Cloud, Elastic Cloud) | Rien à exploiter | Payant au volume, données hors de la machine, écarté par l'ADR-0004 |
 
 ### Décision
 
-**Option B : l'API expose `/metrics` au format Prometheus ; un service Prometheus la collecte toutes les 15 secondes et évalue les règles de `monitoring/alerts.yml`.**
+**Option B : Traceway reçoit les trois signaux en OTLP et porte les alertes et les SLO. Prometheus, Jaeger et ELK sont retirés.**
 
-**SLI et SLO de `/predict`** (cours 7 : indicateurs simples, mesurables, qui touchent l'utilisateur) :
+- **Un seul conteneur** : `ghcr.io/tracewayapp/traceway:v2.1.18-duckdb` (version figée par empreinte), service `traceway` des composes. Interface sur `127.0.0.1:8100`.
+- **Pré-configuré au premier démarrage** : le service `traceway-bootstrap` écrit, à partir des secrets, le fichier `BOOTSTRAP_FILE` (organisation, compte administrateur, projet `livraison-express` et son jeton). Aucune étape manuelle.
+- **Envoi** : chaque processus (API, logisticien, entraînement) exporte en OTLP/HTTP vers `http://traceway/api/otel`, avec le jeton du projet dans l'en-tête `Authorization: Bearer` (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`). Sans jeton, Traceway répond 401.
 
-| SLI | Calcul (règle enregistrée) | SLO | Alerte |
-|---|---|---|---|
-| Disponibilité | part des réponses sans erreur 5xx (`livraison:sli_disponibilite:5m`) | ≥ 99,5 % | `SloDisponibiliteNonTenu` après 10 minutes |
-| Latence | 95e percentile du temps de réponse, depuis l'histogramme (`livraison:sli_latence_p95:5m`) | < 200 ms | `SloLatenceNonTenu` après 10 minutes |
+**Les métriques :**
 
-Aucun SLA : il n'y a ni client contractuel ni pénalité. Deux SLO seulement, comme le recommande le cours (trop de SLO font perdre les priorités).
-
-**Les autres métriques :**
-
-| Ce qui est mesuré | Métrique | Alerte |
+| Ce qui est mesuré | D'où | Usage dans Traceway |
 |---|---|---|
-| L'API est joignable | `up{job="api"}` | `ApiInjoignable` après 2 minutes |
-| Un modèle est chargé | `livraison_model_loaded` | `ModeleNonCharge` après 5 minutes |
-| Trafic et erreurs | `livraison_http_requests_total`, par route, méthode et statut | via le SLO de disponibilité |
-| Latence | histogramme `livraison_http_request_duration_seconds`, par route | via le SLO de latence |
-| Décisions du modèle | `livraison_predictions_total` par version et décision ; histogramme `livraison_prediction_probability` par version | `PartEligiblesAnormale` (ADR-0011) |
-| Flux temps réel | `livraison_express_publications_total`, par résultat | `PublicationExpressEnEchec` dès qu'une publication échoue pendant 5 minutes |
+| Trafic, taux d'erreur et latence (p50 à p99) de chaque route | Calculés par Traceway à partir des traces de FastAPI (ADR-0009) : aucune métrique à écrire | SLO et alertes « Endpoint Error Rate », « Endpoint P95 » |
+| Prédictions servies | Compteur `livraison.predictions`, par `model_version` et `decision` | Part de commandes éligibles par version (ADR-0011), comparaison pendant un canary (ADR-0005) |
+| Probabilités prédites | Histogramme `livraison.prediction.probability`, par `model_version` | Dérive des prédictions (ADR-0011) |
+| Publications RabbitMQ | Compteur `livraison.express.publications`, par `result` (`ok`, `error`) | Alerte si des commandes express ne partent plus (ADR-0015) |
+| API prête à prédire | Sonde Traceway sur `/health/ready` | Alerte « Monitor Down » |
+
+**SLI et SLO de `/predict`** (cours 7 : peu nombreux, mesurables, qui touchent l'utilisateur) :
+
+| SLI | SLO | Alerte Traceway |
+|---|---|---|
+| Disponibilité : part des réponses sans erreur 5xx | ≥ 99,5 % sur 30 jours | « SLO Burn Rate » (préréglage rapide 14,4× sur 1 h) |
+| Latence : 95e percentile | < 200 ms | « Endpoint P95 » au-delà de 200 ms pendant 10 minutes |
+
+Aucun SLA : il n'y a ni client contractuel ni pénalité.
 
 Raisons :
 
-- **Alerter vite et à faible coût** : un échantillon Prometheus pèse quelques octets, contre une ligne de log par requête (ADR-0010).
-- **Des objectifs mesurables** : les SLO donnent un seuil clair entre « ça marche » et « il faut agir ».
-- **Aucune dépendance de plus dans l'application** : `ApiMetrics` (`api/api_metrics.py`) écrit le format texte de Prometheus.
-- **Tout reste sur la machine**, comme le reste de la pile (ADR-0004), sans coût.
+- **Tout au même endroit** : depuis une alerte, on ouvre la trace de la requête en cause, puis ses logs, dans la même interface. C'est le parcours que recommande le cours (alerte → trace → logs), sans recopier de `trace_id` d'un outil à l'autre.
+- **Moins à exploiter** : un conteneur au lieu de cinq, et environ 1 Go de mémoire de moins (BUDGET.md).
+- **Le standard reste OpenTelemetry** : l'application n'écrit que de l'OTLP. Changer de plateforme (revenir à Jaeger et ELK, passer à Grafana) ne demande que de changer l'adresse d'envoi.
+- **Moins de code** : le trafic, les erreurs et la latence viennent des traces ; seules trois métriques métier sont écrites à la main.
 
 ### Conséquences
 
-- **`/metrics` est publique, comme `/health`** : elle ne contient que des compteurs, aucune commande ni aucune clé. Le reverse proxy du VPS ne devra pas l'exposer sur Internet.
-- **Labels à nombre fini** : la route est le modèle de route (`/predict`), jamais le chemin brut, pour qu'une rafale d'URL inconnues ne crée pas des milliers de séries.
-- **Compteurs en mémoire** : ils repartent de zéro au redémarrage de l'API ; `rate()` de Prometheus gère cette remise à zéro.
-- **Prometheus** tourne en prod et en dev avec le profil `monitoring` ; interface sur `127.0.0.1:9090`, rétention de 15 jours.
-- **Corrélation** (cours 7) : une alerte Prometheus indique *quand* et *quoi* ; la trace (ADR-0009) puis les logs (ADR-0010) de la même période disent *pourquoi*.
-- **Les alertes s'affichent dans Prometheus** (onglet *Alerts*) mais ne sont envoyées à personne.
+- **Métriques poussées, pas collectées** : l'application les envoie toutes les 15 secondes, avec le SDK OpenTelemetry. La route `/metrics` et le format Prometheus disparaissent.
+- **Alertes et SLO dans l'interface de Traceway**, et non plus dans un fichier du dépôt : ceux des tableaux ci-dessus sont à créer à la mise en service. Les notifications partent par e-mail (avec un serveur SMTP), Slack ou webhook.
+- **Secrets** : `TRACEWAY_TOKEN` (jeton du projet), `TRACEWAY_ADMIN_PASSWORD` et `TRACEWAY_JWT_SECRET`, en secrets GitHub en prod (README).
+- **Le conteneur Traceway tourne en root** (image officielle) : pas de port publié hors de la machine, `no-new-privileges`, données dans le volume `traceway_data`.
+- **Rétention de 15 jours** (`DUCKDB_RETENTION_DAYS`), comme promis dans RGPD.md.
+- **Le pré-configuration n'est lue qu'une fois**, base vide : changer le mot de passe administrateur ensuite se fait dans l'interface.
 
 ### Points restant ouverts
 
-- **Envoi des alertes** (e-mail, messagerie) avec un Alertmanager, au passage sur le VPS.
-- **Tableaux de bord** Grafana.
-- **Métriques matérielles** (processeur, mémoire, disque) avec node-exporter et cAdvisor, au passage sur le VPS.
+- **Alertes et SLO en code** : les créer par la CLI ou l'API de Traceway au déploiement, plutôt qu'à la main.
+- **Notifications** : configurer un serveur SMTP ou un webhook Slack au passage sur le VPS.
+- **Métriques matérielles** (processeur, mémoire, disque) avec l'agent OpenTelemetry de Traceway.
 - **Seuils** des SLO à ajuster au trafic réel.
 
 ---
@@ -679,10 +682,11 @@ Raisons :
 
 **Status :** Accepté
 **Date :** 08/12/2026
+**Révision :** 10/12/2026. Les traces partent vers Traceway au lieu de Jaeger (ADR-0008).
 
 ### Contexte
 
-Une commande express traverse plusieurs services : l'API la prédit, la publie dans RabbitMQ, puis l'interface du logisticien la reçoit et la marque préparée (ADR-0015). Chaque nuit, l'entraînement lit MongoDB, entraîne, évalue et enregistre le modèle (ADR-0014). Quand une de ces chaînes est lente ou échoue, les métriques (ADR-0008) le signalent, mais ne disent pas **où**.
+Une commande express traverse plusieurs services : l'API la prédit, la publie dans RabbitMQ, puis l'interface du logisticien la reçoit et la marque préparée (ADR-0015). Chaque nuit, l'entraînement lit MongoDB, entraîne, évalue et enregistre le modèle (ADR-0014). Quand une de ces chaînes est lente ou échoue, les métriques le signalent, mais ne disent pas **où**.
 
 Une trace (cours 7) suit une transaction de service en service : chaque étape est un *span*, avec son début, sa durée et son service. Le diagramme de Gantt qui en résulte montre le chemin d'exécution et le goulot d'étranglement.
 
@@ -690,14 +694,13 @@ Une trace (cours 7) suit une transaction de service en service : chaque étape e
 
 | Option | Avantage | Inconvénient |
 |---|---|---|
-| A. Pas de traces : métriques et logs seulement | Rien à ajouter | Impossible de suivre une commande de l'API au logisticien, ni de voir quelle étape ralentit |
-| B. **OpenTelemetry + Jaeger** | OpenTelemetry est le standard d'instrumentation, indépendant de l'outil d'analyse ; FastAPI trace déjà chaque requête dès qu'il est configuré. Jaeger (présenté au cours) affiche les traces en Gantt. Auto-hébergé | Deux services de plus à exploiter ; stockage en mémoire dans notre configuration |
-| C. Zipkin | Plus ancien, simple | Moins répandu ; mêmes contraintes que Jaeger |
-| D. Service managé (Datadog APM, Grafana Tempo Cloud) | Rien à exploiter | Payant, données hors de la machine (ADR-0004) |
+| A. Pas de traces | Rien à ajouter | Impossible de suivre une commande de l'API au logisticien |
+| B. OpenTelemetry + Jaeger (première version, outil du cours) | Diagramme de Gantt, standard | Un outil de plus, séparé des logs et des métriques ; traces en mémoire |
+| C. **OpenTelemetry + Traceway** | Mêmes traces, dans la même interface que les logs et les métriques (ADR-0008) ; stockées 15 jours | Dépend du choix de Traceway |
 
 ### Décision
 
-**Option B : l'application est instrumentée avec OpenTelemetry et envoie ses traces en OTLP/HTTP à Jaeger.**
+**Option C : l'application est instrumentée avec OpenTelemetry et envoie ses traces à Traceway.**
 
 | Service | Spans |
 |---|---|
@@ -707,28 +710,25 @@ Une trace (cours 7) suit une transaction de service en service : chaque étape e
 | Entraînement | `entraînement`, avec `lecture des commandes`, `entraînement et évaluation`, `enregistrement du modèle` |
 
 - **Une seule trace de bout en bout** : `POST /predict` → `prédiction` → `publication` → `réception` → `commande préparée`. Le Gantt montre aussi combien de temps la commande a attendu chez le logisticien.
-- **Trace commencée par le client** : si l'appel à `/predict` porte un en-tête `traceparent`, l'API continue cette trace au lieu d'en ouvrir une nouvelle.
-- **Activée par `OTEL_EXPORTER_OTLP_ENDPOINT`** (`http://jaeger:4318`), fixée en prod. Vide (tests, dev par défaut) : aucun envoi, les spans ne coûtent rien.
-- **Envoi par lots, dans un thread** (`BatchSpanProcessor`) : une requête n'attend jamais Jaeger.
-- **Jaeger** (`jaegertracing/jaeger:2.23.0`) : interface sur `127.0.0.1:16686`, réception OTLP sur le réseau interne du compose.
+- **Trace commencée par le client** : si l'appel à `/predict` porte un en-tête `traceparent`, l'API continue cette trace.
+- **Envoi par lots, dans un thread** : une requête n'attend jamais Traceway.
 
 Raisons :
 
-- **Voir où passe le temps** : le Gantt d'une commande montre si la lenteur vient du modèle, de RabbitMQ ou du logisticien ; celui d'un entraînement, si elle vient de la lecture MongoDB ou de l'apprentissage.
-- **Relier les trois outils** (cours 7) : chaque ligne de log porte le `trace_id` de sa trace (ADR-0010).
-- **Instrumentation standard et légère** : le SDK OpenTelemetry était déjà présent (dépendance de MLflow) ; seul l'exportateur OTLP s'ajoute.
+- **Voir où passe le temps**, sur une commande comme sur un entraînement.
+- **Les traces nourrissent aussi les métriques** : Traceway en tire le trafic, le taux d'erreur et la latence de chaque route (ADR-0008).
+- **Instrumentation standard** : passer de Jaeger à Traceway n'a changé que l'adresse d'envoi.
 
 ### Conséquences
 
-- **Dépendances** : `opentelemetry-exporter-otlp-proto-http` et ses dépendances, versions figées dans `requirements.txt`.
-- **Conteneur d'entraînement** : le DAG le rattache au réseau du compose (`RETRAIN_NETWORK`) pour qu'il joigne Jaeger.
-- **Stockage en mémoire** : Jaeger perd ses traces à chaque redémarrage. Acceptable pour diagnostiquer un problème en cours ; pas pour un historique.
+- **Code** : `infrastructure/implementation/telemetry.py` configure traces, logs et métriques ; il ne fait rien sans `OTEL_EXPORTER_OTLP_ENDPOINT` (tests, dev par défaut).
+- **Conteneur d'entraînement** : le DAG le rattache au réseau du compose et lui passe le jeton Traceway en variable privée, jamais affichée (ADR-0014).
+- **Ligne de résultat de `train`** : la télémétrie est envoyée avant, pour que la dernière ligne de sortie reste le JSON lu par le DAG.
 - **Données dans les traces** : `order_id` (pseudonymisé), version du modèle et décision, jamais les variables de la commande (RGPD.md).
-- **Tests** : la propagation est vérifiée de `/predict` jusqu'à `commande préparée` (`tests/test_observability.py`), avec un exportateur en mémoire.
+- **Tests** : la propagation est vérifiée de `/predict` jusqu'à `commande préparée` (`tests/test_observability.py`).
 
 ### Points restant ouverts
 
-- **Stockage durable** des traces (Elasticsearch, déjà présent pour les logs, ou Cassandra) et rétention.
 - **Échantillonnage** : toutes les requêtes sont tracées ; à fort trafic, n'en garder qu'une partie (`OTEL_TRACES_SAMPLER`).
 - **Tracer MongoDB et MLflow** avec leurs instrumentations OpenTelemetry.
 
@@ -738,50 +738,44 @@ Raisons :
 
 **Status :** Accepté
 **Date :** 08/12/2026
+**Révision :** 10/12/2026. Les logs partent vers Traceway en OTLP, au lieu de fichiers JSON lus par Logstash et indexés dans Elasticsearch (ADR-0008).
 
 ### Contexte
 
-Les logs (cours 7) sont riches en contexte et servent à trouver l'origine d'un problème, à auditer et à analyser la sécurité. Jusqu'ici, chaque service écrivait des lignes de texte libre sur la sortie standard, lisibles seulement conteneur par conteneur avec `docker compose logs`, et perdues à la suppression d'un conteneur. Impossible de chercher une commande dans tous les services à la fois, ou de passer d'une alerte à ses logs.
-
-Contraintes du cours : un format standard, les informations minimales (date et heure, service, niveau, message) et le `trace_id` pour relier logs et traces, sans surcharger les lignes (le volume coûte en stockage).
+Les logs (cours 7) sont riches en contexte et servent à trouver l'origine d'un problème, à auditer et à analyser la sécurité. Le cours demande un format structuré, les informations minimales (date et heure, service, niveau, message) et le `trace_id` pour relier logs et traces, sans surcharger les lignes.
 
 ### Options considérées
 
 | Option | Avantage | Inconvénient |
 |---|---|---|
-| A. Logs texte, consultés avec `docker compose logs` | Rien à ajouter | Pas de recherche transverse, pas de rétention maîtrisée, pas de lien avec les traces |
-| B. **Logs JSON + stack ELK** (Elasticsearch, Logstash, Kibana) | Stack présentée au cours. Recherche plein texte, filtres par service ou `trace_id`, tableaux de bord | Lourde : ≈ 2 Go de mémoire pour les trois services |
-| C. Logs JSON + Loki et Grafana | ≈ 300 Mo, s'intègre avec Prometheus | S'éloigne du cours ; recherche moins riche |
-| D. Service managé (Elastic Cloud, Datadog Logs) | Rien à exploiter | Payant au volume, données hors de la machine (ADR-0004) |
+| A. Logs texte, consultés avec `docker compose logs` | Rien à ajouter | Pas de recherche transverse, pas de lien avec les traces |
+| B. Logs JSON dans des fichiers, Logstash, Elasticsearch et Kibana (première version, stack du cours) | Recherche plein texte, tableaux de bord | ≈ 2 Go de mémoire ; fichiers à partager entre conteneurs ; lien avec les traces par copie du `trace_id` |
+| C. **Logs OTLP vers Traceway** | Chaque ligne arrive structurée, avec son `trace_id` et son `span_id` posés par OpenTelemetry ; affichée à côté de sa trace ; aucun fichier ni collecteur | Dépend du choix de Traceway |
 
 ### Décision
 
-**Option B : chaque service écrit ses logs en JSON ; Logstash les collecte, Elasticsearch les indexe, Kibana les affiche.**
+**Option C : chaque ligne de log de l'application part vers Traceway, en plus de la sortie standard.**
 
-- **Format structuré** (`JsonLogFormatter`), une ligne JSON par événement : `timestamp`, `service` (`api`, `train`, `logisticien`), `level`, `logger`, `message`, et `trace_id` / `span_id` quand la ligne est écrite pendant une trace (ADR-0009). Les exceptions ajoutent `exception` avec la trace d'appels.
-- **Collecte par fichier**, comme dans le cours : avec `LOG_DIR=/logs`, chaque service écrit aussi dans le volume `app_logs` (`/logs/<service>.log`). Logstash les lit avec l'entrée `file` (`monitoring/logstash/pipeline/logstash.conf`), reprend l'horodatage de l'application et envoie à Elasticsearch un index par jour (`livraison-logs-AAAA.MM.JJ`).
-- **Préparation automatique** (`monitoring/elasticsearch/setup.sh`) : politique de rétention, types des champs (`trace_id`, `service` et `level` en mots-clés exacts) et vue de données Kibana « Logs livraison-express ».
-- **Sortie standard** : `LOG_FORMAT=json` en prod, `text` par défaut en dev, plus lisible dans un terminal. Le fichier est toujours en JSON.
+- **Structurés par OpenTelemetry** : horodatage, niveau, service (`api`, `train`, `logisticien`), logger, message, et `trace_id` / `span_id` quand la ligne est écrite pendant une trace.
+- **Une ligne par événement utile** : par exemple `Prédiction servie (order_id, model_version, decision)` à chaque prédiction, `Commande express à préparer` chez le logisticien, l'avertissement de dérive forte à l'entraînement (ADR-0011).
+- **Recherche** : page *Logs* de Traceway, par niveau, par texte, ou par `trace_id` ; et panneau *Logs* de chaque trace.
 
 Raisons :
 
-- **Chercher partout à la fois** : toutes les lignes d'une commande, ou d'une trace, en un filtre Kibana (`trace_id : …`).
-- **Relier les trois outils** (cours 7) : alerte Prometheus → trace Jaeger → logs Kibana du même `trace_id`.
-- **La stack du cours**, configurée comme en TP (nœud unique, sécurité d'Elasticsearch désactivée, mémoire limitée).
+- **Relier les trois outils sans effort** (cours 7) : la trace d'une commande montre ses logs, sans recopier d'identifiant.
+- **Plus de fichiers partagés** : le volume des logs, l'entrée `file` de Logstash et la préparation d'Elasticsearch disparaissent.
+- **Moins de mémoire** : environ 2 Go de moins que la stack ELK.
 
 ### Conséquences
 
-- **Volume maîtrisé** : une ligne par événement utile, sans corps de requête ni clé (ADR-0007). Rotation des fichiers (5 × 10 Mo par service) et suppression des index Elasticsearch après **15 jours** (RGPD.md).
-- **Mémoire** : Elasticsearch limité à 512 Mo de tas Java, Logstash à 256 Mo ; ≈ 2 Go au total avec Kibana (BUDGET.md).
-- **Sécurité** : Elasticsearch sans authentification, mais sans aucun port publié : seuls les services du compose le joignent. Kibana sur `127.0.0.1:5601`, par tunnel SSH (ADR-0007).
-- **Conteneur d'entraînement** : le DAG monte aussi le volume des logs (`RETRAIN_LOGS_VOLUME`), pour que les entraînements de nuit arrivent dans Kibana.
-- **ELK tourne en prod**, et en dev avec le profil `monitoring`.
+- **Volume maîtrisé** : niveau `INFO` en prod ; `pika` et `urllib3` limités à `WARNING`. Aucun corps de requête ni aucune clé dans les logs (ADR-0007).
+- **Rétention** : 15 jours dans Traceway ; rotation des logs Docker (5 × 10 Mo par conteneur) pour la sortie standard (RGPD.md).
+- **Les services tiers** (RabbitMQ, Airflow, MongoDB) gardent leurs logs dans Docker : ils n'envoient pas d'OTLP.
 
 ### Points restant ouverts
 
-- **Activer la sécurité d'Elasticsearch** (comptes, TLS) avant toute exposition hors de la machine.
-- **Alertes sur les logs** (Kibana) : par exemple, une ligne `ERROR` du service `api` ou une dérive forte annoncée par `train` (ADR-0011).
-- **Logs des autres services** (RabbitMQ, Airflow, MongoDB) : les collecter aussi, par exemple avec Filebeat sur les fichiers de logs de Docker.
+- **Collecter les logs des services tiers** avec l'agent OpenTelemetry (collecte des logs Docker).
+- **Alertes sur les logs** : par exemple, une ligne `ERROR` de l'API, ou une dérive forte annoncée par `train`.
 
 ---
 
@@ -789,23 +783,24 @@ Raisons :
 
 **Status :** Accepté
 **Date :** 08/12/2026
+**Révision :** 10/12/2026. La dérive des prédictions est suivie dans Traceway (ADR-0008) au lieu de Prometheus.
 
 ### Contexte
 
-Un modèle moins bon ne fait planter aucun service : il produit simplement de mauvaises décisions, que ni les métriques de l'API (ADR-0008), ni les traces (ADR-0009), ni les logs (ADR-0010) ne détectent. Le cours 7 cite la **dérive de modèle** parmi les éléments à observer. Trois questions :
+Un modèle moins bon ne fait planter aucun service : il produit simplement de mauvaises décisions, que ni les métriques de l'API, ni les traces, ni les logs ne détectent. Le cours 7 cite la **dérive de modèle** parmi les éléments à observer. Trois questions :
 
 1. **Le modèle est-il bon ?** Ses scores sur des commandes qu'il n'a pas vues.
 2. **Les données changent-elles ?** Les commandes récentes ressemblent-elles encore à celles d'entraînement (dérive des données) ?
 3. **Ses décisions changent-elles ?** La part de commandes jugées éligibles et la répartition des probabilités en production (dérive des prédictions).
 
-La vérité terrain (le label `express_eligible`) n'arrive qu'après coup, par l'ETL, dans le MongoDB des analystes (ADR-0013) : la qualité réelle ne se mesure qu'avec ce délai.
+La vérité terrain (le label `express_eligible`) n'arrive qu'après coup, par l'ETL, dans le MongoDB des analystes (ADR-0013).
 
 ### Options considérées
 
 | Option | Avantage | Inconvénient |
 |---|---|---|
-| A. Métriques d'entraînement seulement (MLflow) | Déjà en place | Ne dit rien de la dérive ni de ce qui se passe en production |
-| B. **MLflow pour la qualité et la dérive des données, Prometheus pour la dérive des prédictions** | Réutilise les deux outils en place ; chaque mesure au bon endroit (hors ligne, en ligne) | Pas de tableau de bord ML unique |
+| A. Métriques d'entraînement seulement (MLflow) | Déjà en place | Ne dit rien de la dérive ni de la production |
+| B. **MLflow pour la qualité et la dérive des données, Traceway pour la dérive des prédictions** | Chaque mesure là où elle a un sens : à l'entraînement (hors ligne) ou en production (en ligne) | Deux interfaces pour le ML |
 | C. Outil dédié (Evidently, WhyLabs, Arize) | Rapports de dérive complets | Un outil de plus, ou un service payant, pour un seul modèle |
 
 ### Décision
@@ -814,27 +809,27 @@ La vérité terrain (le label `express_eligible`) n'arrive qu'après coup, par l
 
 | Question | Mesure | Où | Quand | Signal |
 |---|---|---|---|---|
-| Le modèle est-il bon ? | accuracy, precision, recall, f1, ROC AUC du nouveau modèle **et du modèle en service**, sur les commandes les plus récentes (vérité terrain arrivée par l'ETL) | Run MLflow (`champion_*` pour le modèle en service) | Chaque nuit (ADR-0014) | Le modèle en service n'est remplacé que par un meilleur (`PromotionPolicy`) ; ses scores nuit après nuit montrent s'il se dégrade |
-| Les données changent-elles ? | PSI (*Population Stability Index*) de chaque variable entre les commandes d'entraînement et les plus récentes (`drift_psi_<variable>`, `drift_psi_max`) | Run MLflow | Chaque nuit | PSI > 0,25 : log `WARNING` « Dérive forte des données », visible dans Kibana |
-| Ses décisions changent-elles ? | Part de commandes éligibles (`livraison:part_eligibles:1h`) et histogramme des probabilités, par version du modèle | Prometheus | En continu | Alerte `PartEligiblesAnormale` hors de 20-90 % pendant une heure ; pendant un canary (ADR-0005), comparaison des deux versions |
+| Le modèle est-il bon ? | accuracy, precision, recall, f1, ROC AUC du nouveau modèle **et du modèle en service**, sur les commandes les plus récentes | Run MLflow (`champion_*` pour le modèle en service) | Chaque nuit (ADR-0014) | Le modèle en service n'est remplacé que par un meilleur (`PromotionPolicy`) ; ses scores nuit après nuit montrent s'il se dégrade |
+| Les données changent-elles ? | PSI de chaque variable entre les commandes d'entraînement et les plus récentes (`drift_psi_<variable>`, `drift_psi_max`) | Run MLflow | Chaque nuit | PSI > 0,25 : log `WARNING` « Dérive forte des données », visible dans Traceway |
+| Ses décisions changent-elles ? | `livraison.predictions` par version et décision ; histogramme `livraison.prediction.probability` | Traceway (ADR-0008) | En continu | Alerte « Metric Threshold » sur la part de décisions « oui » (hors de 20 à 90 % pendant une heure) ; pendant un canary (ADR-0005), comparaison des deux versions |
 
 Raisons :
 
-- **Le score du modèle en service sur les données récentes est la vraie mesure de sa performance** : c'est son f1 sur des commandes réelles, dont on connaît désormais l'issue. MLflow en garde l'historique.
-- **Le PSI dit pourquoi un score baisse** : quelle variable a changé (zone, météo, distance…).
+- **Le score du modèle en service sur les données récentes est la vraie mesure de sa performance** : c'est son f1 sur des commandes réelles, dont on connaît désormais l'issue.
+- **Le PSI dit pourquoi un score baisse** : quelle variable a changé.
 - **La dérive des prédictions alerte sans attendre les labels** : une part d'éligibles inhabituelle se voit le jour même.
 
 ### Conséquences
 
-- **`data_drift`** (`core/learning/data_drift.py`) : PSI par variable, catégorielle ou continue ; seuils usuels 0,1 (modérée) et 0,25 (forte). Testé sur des distributions identiques, décalées et avec une nouvelle catégorie.
-- **Avec les commandes de l'ERP**, le jeu de test est fait des commandes les plus récentes (`ChronologicalTrainTestSplitter`) : le PSI mesure bien ce qui a changé récemment. En `memory://`, découpage aléatoire : le PSI reste proche de 0.
-- **Aucune promotion automatique sur la dérive** : une dérive forte se signale, mais c'est le score sur les données récentes qui décide de la promotion.
+- **`data_drift`** (`core/learning/data_drift.py`) : PSI par variable, catégorielle ou continue ; seuils usuels 0,1 (modérée) et 0,25 (forte).
+- **Avec les commandes de l'ERP**, le jeu de test est fait des commandes les plus récentes (`ChronologicalTrainTestSplitter`) : le PSI mesure bien ce qui a changé récemment. En `memory://`, il reste proche de 0.
+- **Aucune promotion automatique sur la dérive** : c'est le score sur les données récentes qui décide.
 
 ### Points restant ouverts
 
-- **Alerte sur la dérive des données** dans Prometheus : exposer `drift_psi_max` du modèle servi (aujourd'hui dans MLflow et dans les logs seulement).
+- **Envoyer `drift_psi_max` à Traceway** comme métrique, pour alerter sur la dérive des données (aujourd'hui dans MLflow et dans les logs).
 - **Seuils** à ajuster au volume réel : avec peu de commandes récentes, le PSI est bruité.
-- **Réentraînement déclenché par la dérive**, en plus du déclenchement par volume de nouvelles commandes (ADR-0014).
+- **Réentraînement déclenché par la dérive**, en plus du déclenchement par volume (ADR-0014).
 
 ---
 
@@ -1106,7 +1101,7 @@ flowchart LR
 - **File** : `commandes_express`, durable et de type quorum, comme dans le cours.
 - **Consommateur** (`ExpressOrderConsumer`, commande `python -m app logisticien`, service `logisticien` des composes) : il lit la file et affiche les commandes à préparer sur une page web (`http://127.0.0.1:8090`). **Un message n'est acquitté que lorsque le logisticien clique « Préparée ».** C'est la seule différence avec le code du cours (`auto_ack=True`), et elle est voulue : tant qu'une commande n'est pas préparée, elle reste dans RabbitMQ, et elle revient si l'interface redémarre.
 - **Message illisible** : rejeté sans être remis en file, pour ne pas boucler dessus.
-- **Échec de publication** : la prédiction est quand même renvoyée au client ; l'échec est journalisé et compté (`livraison_express_publications_total{result="error"}`, alerte `PublicationExpressEnEchec`, ADR-0008).
+- **Échec de publication** : la prédiction est quand même renvoyée au client ; l'échec est journalisé et compté (`livraison.express.publications` avec `result=error`, alerte dans Traceway, ADR-0008).
 
 Raisons :
 
