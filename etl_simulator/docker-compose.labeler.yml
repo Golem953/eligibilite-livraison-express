@@ -1,6 +1,6 @@
 # Labellisation simulée (ADR-0015) : joue le « résultat réel des livraisons ».
 #
-# L'ERP simulé (dossier erp_prod_test, à côté du projet) écrit ses commandes dans le
+# L'ERP simulé (dossier erp_prod_test, lancé à part) écrit ses commandes dans le
 # MongoDB des analystes, sans label. Ce service y ajoute `express_eligible` aux
 # commandes qui n'en ont pas, en continu, pour que l'entraînement de la prod ait des
 # données. C'est un système externe simulé : il ne fait pas partie de

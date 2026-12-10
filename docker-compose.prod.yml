@@ -16,8 +16,8 @@
 # lui. `train` s'y connecte par son adresse, donnée par TRAINING_SOURCE_URL, comme à
 # n'importe quel service distant. L'API ne s'y connecte jamais.
 #
-# Faute de serveur, l'ERP et ce MongoDB sont simulés hors de ce dépôt (dossier
-# erp_prod_test, à côté du projet), qui publie MongoDB sur le port 27017 de sa machine. Sur le même poste,
+# Faute de serveur, l'ERP et ce MongoDB sont simulés par le dossier erp_prod_test,
+# lancé à part, qui publie MongoDB sur le port 27117 de sa machine. Sur le même poste,
 # cette machine est `host.docker.internal` ; sur un autre poste, son adresse IP ou
 # son nom DNS.
 #
