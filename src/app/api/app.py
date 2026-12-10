@@ -1,4 +1,4 @@
-"""API HTTP de livraison express : prédiction, santé et métriques.
+"""API HTTP de livraison express : prédiction et santé.
 
 Chaque commande éligible à l'express est aussi publiée dans RabbitMQ pour le logisticien
 (ADR-0015).
@@ -7,14 +7,13 @@ Chaque commande éligible à l'express est aussi publiée dans RabbitMQ pour le 
 from __future__ import annotations
 
 import logging
-import time
 import uuid
 from dataclasses import replace
 from secrets import compare_digest
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Security
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -24,14 +23,27 @@ from ..core.learning.canary_predict import CanaryPredict
 from ..core.learning.ml_predict import MLPredict
 from ..domain.entities.prediction_entity import PredictionEntity
 from ..domain.interface.express_publisher_interface import ExpressPublisherInterface
-from ..infrastructure.implementation.tracing import tracer
-from .api_metrics import ApiMetrics
+from ..infrastructure.implementation.telemetry import meter, tracer
 from .order_request import OrderRequest
 
 logger = logging.getLogger(__name__)
 
 # Déclarée ainsi, la clé apparaît comme schéma de sécurité dans /docs (ADR-0007).
 API_KEY_HEADER = APIKeyHeader(name="X-API-Key", auto_error=False)
+# Métriques métier envoyées à Traceway (ADR-0008, ADR-0011). Le trafic, les erreurs et la
+# latence de chaque route, Traceway les calcule lui-même à partir des traces (ADR-0009).
+PREDICTIONS = meter.create_counter(
+    "livraison.predictions", description="Prédictions servies, par version du modèle et décision."
+)
+PROBABILITY = meter.create_histogram(
+    "livraison.prediction.probability",
+    description="Probabilité d'éligibilité prédite, par version du modèle.",
+    explicit_bucket_boundaries_advisory=[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0],
+)
+PUBLICATIONS = meter.create_counter(
+    "livraison.express.publications",
+    description="Commandes express publiées dans RabbitMQ, par résultat (ok, error).",
+)
 ERROR_CODES = {
     401: "unauthorized",
     404: "not_found",
@@ -71,14 +83,6 @@ def create_app(
     api.state.predict_service = predict_service
     if express_publisher is None:
         express_publisher = build_express_publisher(settings)
-    metrics = ApiMetrics(
-        gauges={
-            "livraison_model_loaded": (
-                "1 si un modèle est chargé, 0 sinon.",
-                lambda: int(api.state.predict_service is not None),
-            ),
-        }
-    )
 
     api_keys = [key.strip().encode() for key in settings.api_keys.split(",") if key.strip()]
     if not api_keys:
@@ -109,24 +113,6 @@ def create_app(
         # La trace ne va que dans les logs du serveur, jamais dans la réponse.
         logger.error("Erreur inattendue sur %s", request.url.path, exc_info=exc)
         return _error(500, "internal_error", "Erreur interne")
-
-    @api.middleware("http")
-    async def measure(request: Request, call_next):
-        """Métriques de chaque requête (ADR-0008).
-
-        La trace de la requête (ADR-0009) est créée par FastAPI lui-même, qui reprend un
-        éventuel `traceparent` reçu : il suffit qu'OpenTelemetry soit configuré.
-        """
-        start = time.perf_counter()
-        status = 500
-        try:
-            response = await call_next(request)
-            status = response.status_code
-            return response
-        finally:
-            # Le modèle de route (/predict), pas le chemin brut : un nombre fini de séries.
-            route = getattr(request.scope.get("route"), "path", "autre")
-            metrics.record_request(route, request.method, status, time.perf_counter() - start)
 
     @api.get("/health")
     def health() -> dict[str, str]:
@@ -160,32 +146,24 @@ def create_app(
             span.set_attribute("order_id", prediction.order_id)
             span.set_attribute("model_version", prediction.model_version)
             span.set_attribute("decision", prediction.decision)
-            # Une ligne par prédiction, avec le trace_id : on la retrouve depuis Jaeger (ADR-0010).
+            # Une ligne par prédiction, envoyée à Traceway avec le trace_id de la trace (ADR-0010).
             logger.info(
                 "Prédiction servie (order_id=%s, model_version=%s, decision=%s)",
                 prediction.order_id,
                 prediction.model_version,
                 prediction.decision,
             )
-        metrics.record_prediction(
-            prediction.model_version, prediction.decision, prediction.probability
-        )
+        attributes = {"model_version": prediction.model_version}
+        PREDICTIONS.add(1, attributes | {"decision": prediction.decision})
+        PROBABILITY.record(prediction.probability, attributes)
         if prediction.express_eligible and express_publisher is not None:
             try:
                 express_publisher.publish(order, prediction)
-                metrics.record_publication(ok=True)
+                PUBLICATIONS.add(1, {"result": "ok"})
             except Exception:
                 # Le client a sa prédiction ; seule la notification au logisticien est perdue.
                 logger.exception("Commande express %s non publiée", order.order_id)
-                metrics.record_publication(ok=False)
+                PUBLICATIONS.add(1, {"result": "error"})
         return prediction
-
-    @api.get("/metrics", response_class=PlainTextResponse)
-    def export_metrics() -> str:
-        """Métriques au format Prometheus. Publique comme /health : des compteurs, aucune donnée.
-
-        Le reverse proxy ne doit pas l'exposer sur Internet (ADR-0008).
-        """
-        return metrics.render()
 
     return api

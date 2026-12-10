@@ -18,7 +18,7 @@ from pika.adapters.blocking_connection import BlockingChannel
 from ...domain.entities.order_entity import OrderEntity
 from ...domain.entities.prediction_entity import PredictionEntity
 from ...domain.interface.express_publisher_interface import ExpressPublisherInterface
-from .tracing import inject_context, tracer
+from .telemetry import inject_context, tracer
 
 logger = logging.getLogger(__name__)
 

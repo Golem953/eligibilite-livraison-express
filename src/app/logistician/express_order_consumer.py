@@ -19,7 +19,7 @@ from opentelemetry.trace import SpanKind
 from pika.adapters.blocking_connection import BlockingChannel
 
 from ..infrastructure.implementation.rabbitmq_express_publisher import QUEUE_NAME, declare_queue
-from ..infrastructure.implementation.tracing import extract_context, tracer
+from ..infrastructure.implementation.telemetry import extract_context, tracer
 
 logger = logging.getLogger(__name__)
 

@@ -50,9 +50,10 @@ TRAINING_SOURCE_URL = _required("RETRAIN_TRAINING_SOURCE_URL")
 MIN_NEW_ORDERS = int(os.environ.get("RETRAIN_MIN_NEW_ORDERS", "100"))
 DOCKER_URL = os.environ.get("RETRAIN_DOCKER_URL", "tcp://docker-proxy:2375")
 MODEL_VOLUME = os.environ.get("RETRAIN_MODEL_VOLUME", "livraison-express-prod_app_data")
-# Logs JSON lus par Logstash (ADR-0010), et réseau du compose pour joindre Jaeger (ADR-0009).
-LOGS_VOLUME = os.environ.get("RETRAIN_LOGS_VOLUME", "livraison-express-prod_app_logs")
+# Réseau du compose, pour que l'entraînement joigne Traceway (ADR-0009), et jeton du projet
+# Traceway. Sans jeton, l'entraînement n'envoie pas de télémétrie.
 NETWORK = os.environ.get("RETRAIN_NETWORK", "livraison-express-prod_default")
+TRACEWAY_TOKEN = os.environ.get("RETRAIN_TRACEWAY_TOKEN", "")
 API_CONTAINER = os.environ.get("RETRAIN_API_CONTAINER", "livraison-express-prod-api-1")
 
 
@@ -96,16 +97,20 @@ def retrain_express_model():
             "LOG_LEVEL": os.environ.get("RETRAIN_LOG_LEVEL", "INFO"),
             "PROMOTION_METRIC": os.environ.get("RETRAIN_PROMOTION_METRIC", "f1_score"),
             "PROMOTION_MIN_GAIN": os.environ.get("RETRAIN_PROMOTION_MIN_GAIN", "0.0"),
-            "LOG_FORMAT": "json",
-            "LOG_DIR": "/logs",
-            "OTEL_EXPORTER_OTLP_ENDPOINT": "http://jaeger:4318",
         },
-        # Contient le mot de passe de l'ERP : jamais affiché dans les logs ni l'interface.
-        private_environment={"TRAINING_SOURCE_URL": TRAINING_SOURCE_URL},
-        mounts=[
-            Mount(source=MODEL_VOLUME, target="/data", type="volume"),
-            Mount(source=LOGS_VOLUME, target="/logs", type="volume"),
-        ],
+        # Mot de passe de l'ERP et jeton Traceway : jamais affichés dans les logs ni l'interface.
+        private_environment={
+            "TRAINING_SOURCE_URL": TRAINING_SOURCE_URL,
+            **(
+                {
+                    "OTEL_EXPORTER_OTLP_ENDPOINT": "http://traceway/api/otel",
+                    "OTEL_EXPORTER_OTLP_HEADERS": f"Authorization=Bearer%20{TRACEWAY_TOKEN}",
+                }
+                if TRACEWAY_TOKEN
+                else {}
+            ),
+        },
+        mounts=[Mount(source=MODEL_VOLUME, target="/data", type="volume")],
         network_mode=NETWORK,
         user="1000:1000",
         extra_hosts={"host.docker.internal": "host-gateway"},

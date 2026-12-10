@@ -1,6 +1,6 @@
-"""Observabilité : traces (ADR-0009), logs JSON (ADR-0010), dérive des données (ADR-0011)."""
+"""Télémétrie envoyée à Traceway : traces (ADR-0009), logs (ADR-0010), métriques (ADR-0008),
+et dérive des données (ADR-0011)."""
 
-import json
 import logging
 from dataclasses import asdict
 from types import SimpleNamespace
@@ -9,7 +9,12 @@ import numpy as np
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
-from opentelemetry import trace
+from opentelemetry import metrics, trace
+from opentelemetry._logs import set_logger_provider
+from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
+from opentelemetry.sdk._logs.export import InMemoryLogExporter, SimpleLogRecordProcessor
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -17,26 +22,48 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from app.api.app import create_app
 from app.core.learning.data_drift import STRONG_DRIFT, population_stability_index
 from app.core.learning.ml_predict import MLPredict
-from app.infrastructure.implementation.json_log_formatter import JsonLogFormatter
 from app.infrastructure.implementation.rabbitmq_express_publisher import express_message
-from app.infrastructure.implementation.tracing import inject_context, tracer
+from app.infrastructure.implementation.telemetry import inject_context, tracer
 from app.logistician.express_order_consumer import ExpressOrderConsumer
 
 _EXPORTER = InMemorySpanExporter()
+_LOGS = InMemoryLogExporter()
+_METRICS = InMemoryMetricReader()
 
 
 @pytest.fixture(scope="module", autouse=True)
-def recorded_spans():
-    """Les spans de ces tests sont gardés en mémoire au lieu d'être envoyés à Jaeger."""
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(_EXPORTER))
-    trace.set_tracer_provider(provider)  # une seule fois par processus
-    yield _EXPORTER
+def recorded_telemetry():
+    """Traces, logs et métriques gardés en mémoire au lieu d'être envoyés à Traceway."""
+    tracer_provider = TracerProvider()
+    tracer_provider.add_span_processor(SimpleSpanProcessor(_EXPORTER))
+    trace.set_tracer_provider(tracer_provider)  # une seule fois par processus
+    metrics.set_meter_provider(MeterProvider(metric_readers=[_METRICS]))
+    logger_provider = LoggerProvider()
+    logger_provider.add_log_record_processor(SimpleLogRecordProcessor(_LOGS))
+    set_logger_provider(logger_provider)
+    handler = LoggingHandler(logger_provider=logger_provider)
+    logging.getLogger("app").addHandler(handler)
+    yield
+    logging.getLogger("app").removeHandler(handler)
 
 
 @pytest.fixture(autouse=True)
-def empty_exporter():
+def empty_exporters():
     _EXPORTER.clear()
+    _LOGS.clear()
+
+
+def metric_points(name: str) -> list:
+    """Points de la métrique `name` relevés depuis le début du processus."""
+    data = _METRICS.get_metrics_data()
+    return [
+        point
+        for resource in data.resource_metrics
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+        if metric.name == name
+        for point in metric.data.data_points
+    ]
 
 
 # --- Dérive des données (ADR-0011) ---
@@ -68,27 +95,44 @@ def test_constant_or_empty_variable_has_no_drift():
     assert population_stability_index(pd.Series([], dtype=float), pd.Series([1.0])) == 0.0
 
 
-# --- Logs JSON (ADR-0010) ---
+# --- Logs (ADR-0010) et métriques (ADR-0008) envoyés à Traceway ---
 
 
-def record(message: str) -> logging.LogRecord:
-    return logging.LogRecord("app.api", logging.INFO, __file__, 1, message, None, None)
+def test_log_written_during_a_trace_carries_its_trace_id(settings, fake_model, order):
+    """La ligne « Prédiction servie » part vers Traceway rattachée à la trace de /predict."""
+    service = MLPredict(fake_model(0.8), threshold=0.5, model_version="test")
+    app = create_app(settings.model_copy(update={"api_keys": "cle"}), predict_service=service)
+    logging.getLogger("app").setLevel(logging.INFO)
+
+    TestClient(app, headers={"X-API-Key": "cle"}).post("/predict", json=asdict(order))
+
+    [log] = [
+        entry.log_record
+        for entry in _LOGS.get_finished_logs()
+        if str(entry.log_record.body).startswith("Prédiction servie")
+    ]
+    [prediction] = [s for s in _EXPORTER.get_finished_spans() if s.name == "prédiction"]
+    assert log.trace_id == prediction.context.trace_id
 
 
-def test_json_log_has_the_course_fields():
-    line = json.loads(JsonLogFormatter("api").format(record("Prédiction servie")))
+def test_business_metrics_are_recorded_by_model_version(settings, fake_model, order):
+    service = MLPredict(fake_model(0.8), threshold=0.5, model_version="metriques")
+    app = create_app(settings.model_copy(update={"api_keys": "cle"}), predict_service=service)
 
-    assert {"timestamp", "service", "level", "logger", "message"} <= set(line)
-    assert (line["service"], line["level"], line["message"]) == ("api", "INFO", "Prédiction servie")
-    assert "trace_id" not in line  # hors d'une trace
+    TestClient(app, headers={"X-API-Key": "cle"}).post("/predict", json=asdict(order))
 
-
-def test_json_log_written_during_a_trace_carries_its_ids():
-    with tracer.start_as_current_span("requête") as span:
-        line = json.loads(JsonLogFormatter("api").format(record("dans la trace")))
-
-    assert line["trace_id"] == format(span.get_span_context().trace_id, "032x")
-    assert line["span_id"] == format(span.get_span_context().span_id, "016x")
+    [count] = [
+        p
+        for p in metric_points("livraison.predictions")
+        if p.attributes == {"model_version": "metriques", "decision": "oui"}
+    ]
+    assert count.value >= 1
+    [probability] = [
+        p
+        for p in metric_points("livraison.prediction.probability")
+        if p.attributes == {"model_version": "metriques"}
+    ]
+    assert probability.count >= 1 and probability.max == pytest.approx(0.8)
 
 
 # --- Traces de bout en bout (ADR-0009) ---

@@ -57,11 +57,9 @@ x-app: &app
     CANARY_MODEL_PATH: /data/artifacts/canary/express_delivery_model.joblib
     RANDOM_SEED: ${RANDOM_SEED:-42}
     LOG_LEVEL: ${LOG_LEVEL:-INFO}
-    # Observabilité : logs JSON dans le volume app_logs, lus par Logstash (ADR-0010),
-    # et traces envoyées à Jaeger (ADR-0009).
-    LOG_FORMAT: json
-    LOG_DIR: /logs
-    OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    # Télémétrie vers Traceway (ADR-0008 à ADR-0011) : traces, logs et métriques en OTLP.
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://traceway/api/otel
+    OTEL_EXPORTER_OTLP_HEADERS: Authorization=Bearer%20${TRACEWAY_TOKEN:?TRACEWAY_TOKEN manquant}
     # Clés acceptées par /predict (ADR-0007).
     API_KEYS: ${API_KEYS:?API_KEYS manquant}
     # Flux temps réel (ADR-0015). Mot de passe en lettres et chiffres : il est dans une URL.
@@ -72,7 +70,6 @@ x-app: &app
     HOME: /tmp
   volumes:
     - app_data:/data
-    - app_logs:/logs
   depends_on:
     init-volume:
       condition: service_completed_successfully
@@ -109,6 +106,8 @@ x-airflow: &airflow
     RETRAIN_DOCKER_URL: tcp://docker-proxy:2375
     RETRAIN_MODEL_VOLUME: livraison-express-prod_app_data
     RETRAIN_API_CONTAINER: livraison-express-prod-api-1
+    # Télémétrie de l'entraînement de nuit vers Traceway (ADR-0009).
+    RETRAIN_TRACEWAY_TOKEN: ${TRACEWAY_TOKEN:?TRACEWAY_TOKEN manquant}
   volumes:
     - ./airflow/dags:/opt/airflow/dags:ro
     - airflow_logs:/opt/airflow/logs
@@ -129,10 +128,9 @@ services:
     user: root
     cap_add:
       - CHOWN
-    entrypoint: ["chown", "-R", "1000:1000", "/data", "/logs"]
+    entrypoint: ["chown", "-R", "1000:1000", "/data"]
     volumes:
       - app_data:/data
-      - app_logs:/logs
     restart: "no"
 
   api:
@@ -158,9 +156,9 @@ services:
       MODEL_VERSION: ${MODEL_VERSION:-1.0.0}
       RANDOM_SEED: ${RANDOM_SEED:-42}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      LOG_FORMAT: json
-      LOG_DIR: /logs
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      # Télémétrie vers Traceway (ADR-0008 à ADR-0011) : traces, logs et métriques en OTLP.
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://traceway/api/otel
+      OTEL_EXPORTER_OTLP_HEADERS: Authorization=Bearer%20${TRACEWAY_TOKEN:?TRACEWAY_TOKEN manquant}
       # Adresse du MongoDB des analystes, avec un compte en lecture seule (ADR-0013).
       TRAINING_SOURCE_URL: ${TRAINING_SOURCE_URL:?TRAINING_SOURCE_URL manquant (MongoDB des analystes)}
       MODEL_PATH: /data/artifacts/express_delivery_model.joblib
@@ -225,91 +223,59 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # Monitoring (ADR-0008) : collecte /metrics de l'API et évalue monitoring/alerts.yml.
-  # Interface réservée à l'équipe, sur la machine seulement (tunnel SSH, ADR-0007).
-  prometheus:
+  # Observabilité tout-en-un (ADR-0008 à ADR-0011) : Traceway reçoit les traces, les
+  # logs et les métriques en OTLP (http://traceway/api/otel, jeton du projet), les relie par
+  # trace_id et porte les alertes et les SLO. Un seul conteneur, base DuckDB embarquée.
+  #
+  # Écrit, à partir des secrets, le fichier de pré-configuration lu par Traceway à son
+  # premier démarrage : organisation, compte administrateur et projet avec son jeton.
+  traceway-bootstrap:
     <<: *hardening
-    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    image: busybox:1.36.1
+    environment:
+      TRACEWAY_TOKEN: ${TRACEWAY_TOKEN:?TRACEWAY_TOKEN manquant}
+      TRACEWAY_ADMIN_EMAIL: ${TRACEWAY_ADMIN_EMAIL:-admin@livraison-express.example}
+      TRACEWAY_ADMIN_PASSWORD: ${TRACEWAY_ADMIN_PASSWORD:?TRACEWAY_ADMIN_PASSWORD manquant}
+    entrypoint: ["sh", "-c"]
     command:
-      - --config.file=/etc/prometheus/prometheus.yml
-      - --storage.tsdb.path=/prometheus
-      - --storage.tsdb.retention.time=15d
+      - |
+        cat > /bootstrap/bootstrap.yaml <<EOF
+        organization:
+          name: Livraison express
+          timezone: Europe/Paris
+        users:
+          - email: $${TRACEWAY_ADMIN_EMAIL}
+            role: owner
+            password: '$${TRACEWAY_ADMIN_PASSWORD}'
+        projects:
+          - name: livraison-express
+            framework: opentelemetry
+            token: $${TRACEWAY_TOKEN}
+        EOF
     volumes:
-      - ./monitoring:/etc/prometheus:ro
-      - prometheus_data:/prometheus
-    ports:
-      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
-    restart: unless-stopped
-
-  # Traces (ADR-0009) : reçoit les spans en OTLP (port 4318, réseau interne) et les
-  # affiche en diagramme de Gantt. Stockage en mémoire : perdu au redémarrage.
-  jaeger:
-    <<: *hardening
-    image: jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
-    ports:
-      - "127.0.0.1:${JAEGER_PORT:-16686}:16686"
-    restart: unless-stopped
-
-  # Logs (ADR-0010), stack ELK du cours : Logstash lit les logs JSON du volume app_logs,
-  # Elasticsearch les indexe, Kibana les affiche. Sécurité d'Elasticsearch désactivée comme
-  # dans le cours : aucun port publié, joignable seulement par le réseau du compose.
-  elasticsearch:
-    image: elasticsearch:9.5.7@sha256:5de5288b464c7bc4445637979d505255fc673fa45ad938ba846badc866c4464d
-    environment:
-      discovery.type: single-node
-      xpack.security.enabled: "false"
-      ES_JAVA_OPTS: -Xms512m -Xmx512m
-    volumes:
-      - elasticsearch_data:/usr/share/elasticsearch/data
-    healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health?wait_for_status=yellow"]
-      interval: 10s
-      timeout: 10s
-      start_period: 60s
-      retries: 12
-    security_opt:
-      - no-new-privileges:true
-    restart: unless-stopped
-
-  logstash:
-    image: logstash:9.5.7@sha256:22bf21f31715e0fe0830805c9fea1ac12bd535634f1197f8bf977804278bd8f2
-    environment:
-      LS_JAVA_OPTS: -Xms256m -Xmx256m
-      XPACK_MONITORING_ENABLED: "false"
-    volumes:
-      - ./monitoring/logstash/pipeline:/usr/share/logstash/pipeline:ro
-      - app_logs:/logs:ro
-      - logstash_data:/usr/share/logstash/data
-    depends_on:
-      elasticsearch:
-        condition: service_healthy
-    security_opt:
-      - no-new-privileges:true
-    restart: unless-stopped
-
-  kibana:
-    image: kibana:9.5.7@sha256:fae308901fedd4bc46f34427aff4b96584c5cf00b466b840518178ef88c718b5
-    environment:
-      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
-    ports:
-      - "127.0.0.1:${KIBANA_PORT:-5601}:5601"
-    depends_on:
-      elasticsearch:
-        condition: service_healthy
-    security_opt:
-      - no-new-privileges:true
-    restart: unless-stopped
-
-  # Rétention de 15 jours, types des champs et vue de données Kibana, puis s'arrête.
-  elasticsearch-setup:
-    image: elasticsearch:9.5.7@sha256:5de5288b464c7bc4445637979d505255fc673fa45ad938ba846badc866c4464d
-    entrypoint: ["sh", "/setup.sh"]
-    volumes:
-      - ./monitoring/elasticsearch/setup.sh:/setup.sh:ro
-    depends_on:
-      elasticsearch:
-        condition: service_healthy
+      - traceway_bootstrap:/bootstrap
     restart: "no"
+
+  traceway:
+    image: ghcr.io/tracewayapp/traceway:v2.1.18-duckdb@sha256:8021405e02b171ef39ccb297d99ca644323bde04b9c38fad5d7ad63526e00be7
+    environment:
+      JWT_SECRET: ${TRACEWAY_JWT_SECRET:?TRACEWAY_JWT_SECRET manquant}
+      BOOTSTRAP_FILE: /bootstrap/bootstrap.yaml
+      # Mémoire de DuckDB plafonnée, et 15 jours de télémétrie (RGPD.md).
+      DUCKDB_MEMORY_LIMIT: 1GB
+      DUCKDB_RETENTION_DAYS: "15"
+    volumes:
+      - traceway_data:/data
+      - traceway_bootstrap:/bootstrap:ro
+    ports:
+      # Interface réservée à l'équipe, sur la machine seulement (tunnel SSH, ADR-0007).
+      - "127.0.0.1:${TRACEWAY_PORT:-8100}:80"
+    depends_on:
+      traceway-bootstrap:
+        condition: service_completed_successfully
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
 
   # --- Airflow (ADR-0014) ---
   airflow-postgres:
@@ -392,10 +358,8 @@ services:
 
 volumes:
   app_data:
-  app_logs:
-  elasticsearch_data:
-  logstash_data:
+  traceway_data:
+  traceway_bootstrap:
   rabbitmq_data:
-  prometheus_data:
   airflow_db:
   airflow_logs:
