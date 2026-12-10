@@ -8,11 +8,11 @@ Ce qui est en place :
 
 | Brique | Mise en œuvre | Décision |
 |---|---|---|
-| Données d'entraînement | MongoDB des analystes, alimenté par l'ERP, lu en lecture seule. En dev : données synthétiques en mémoire ou MongoDB simulé | [ADR-0001](ADR.md), [ADR-0006](ADR.md), [ADR-0013](ADR.md) |
-| Entraînement | `python -m app train` : le nouveau modèle (challenger) remplace le modèle en service (champion) seulement s'il fait mieux sur les mêmes commandes récentes. Runs suivis dans MLflow | [ADR-0002](ADR.md), [ADR-0012](ADR.md) |
-| Orchestration | Airflow : réentraînement chaque nuit, s'il est arrivé assez de nouvelles commandes labellisées | [ADR-0014](ADR.md) |
+| Données d'entraînement | MongoDB des analystes, alimenté par l'ERP, lu en lecture seule. En dev : données synthétiques en mémoire ou MongoDB simulé | [ADR-0001](ADR.md), [ADR-0006](ADR.md), [ADR-0015](ADR.md) |
+| Entraînement | `python -m app train` : le nouveau modèle (challenger) remplace le modèle en service (champion) seulement s'il fait mieux sur les mêmes commandes récentes. Runs suivis dans MLflow | [ADR-0002](ADR.md), [ADR-0014](ADR.md) |
+| Orchestration | Airflow : réentraînement chaque nuit, s'il est arrivé assez de nouvelles commandes labellisées | [ADR-0016](ADR.md) |
 | Service | API FastAPI protégée par clé d'API, canary du modèle à 90/10 (`CANARY_PERCENT`) | [ADR-0005](ADR.md), [ADR-0007](ADR.md) |
-| Temps réel | RabbitMQ : l'API publie chaque commande éligible à l'express dans la file `commandes_express` ; l'interface du logisticien (`http://127.0.0.1:8090`) la consomme et garde chaque commande jusqu'à ce qu'elle soit préparée | [ADR-0015](ADR.md) |
+| Temps réel | RabbitMQ : l'API publie chaque commande éligible à l'express dans la file `commandes_express` ; l'interface du logisticien (`http://127.0.0.1:8090`) la consomme et garde chaque commande jusqu'à ce qu'elle soit préparée | [ADR-0017](ADR.md) |
 | Observabilité | **Traceway**, tout-en-un : traces (OpenTelemetry), logs reliés aux traces, métriques, alertes et SLO. Performance du modèle dans MLflow (scores sur les données récentes, dérive des données) | [ADR-0008 à ADR-0011](ADR.md) |
 | Déploiement | Docker Compose, un fichier par environnement (dev, test, prod), image de prod minimale | [ADR-0003](ADR.md), [ADR-0004](ADR.md) |
 | CI/CD | GitHub Actions : Ruff, pytest (avec un vrai MongoDB), chargement du DAG Airflow, publication de l'image sur GitHub Container Registry | [CONTRIBUTING.md](CONTRIBUTING.md#cicd) |
@@ -25,8 +25,8 @@ Ce qui est en place :
 | [ADR.md](ADR.md) | Décisions d'architecture (stockage, MLflow, déploiement, sécurité, source des données, orchestration) |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Branches, commits, revue de code |
 | [SECURITY.md](SECURITY.md) | Signaler une vulnérabilité |
-| [BUDGET.md](BUDGET.md) | Estimation budgétaire : local, VPS, cloud managé, et temps d'exploitation |
-| [RGPD.md](RGPD.md) | Données personnelles : registre du traitement, minimisation, conservation, décision automatisée, AI Act |
+| [BUDGET.md](BUDGET.md) | Estimation budgétaire détaillée : mémoire par conteneur, local, VPS, cloud managé, temps d'exploitation (décision : ADR-0012) |
+| [RGPD.md](RGPD.md) | Données personnelles : registre du traitement, principes, décision automatisée, droits, AI Act (cartographie et architecture : ADR-0013) |
 
 ## Prérequis
 
@@ -233,24 +233,29 @@ La performance du modèle (scores sur les commandes récentes, dérive des donn�
 ```text
 src/app/
 ├── __main__.py              point d'entrée python -m
-├── cli.py                   commandes serve, train, predict
+├── cli.py                   commandes serve, train, predict, logisticien
 ├── config.py                configuration lue depuis l'environnement et .env
-├── api/app.py               API FastAPI
+├── api/                     API FastAPI (app.py) et validation des commandes (order_request.py)
+├── logistician/             interface du logisticien et consommateur RabbitMQ
 ├── core/
 │   ├── core.py              racine de composition : assemble l'API et l'entraînement
 │   ├── training_service.py  cas d'usage « entraîner le modèle »
+│   ├── promotion_policy.py  challenger contre champion
 │   ├── training_result.py   résultat d'un entraînement
-│   └── learning/            pipeline, entraînement, prédiction, contrat des variables
+│   └── learning/            pipeline, entraînement, prédiction, canary, dérive (PSI)
 ├── domain/
 │   ├── entities/            commande, prédiction, model card (un fichier par classe)
 │   └── interface/           interfaces (ABC) : *_interface.py
 └── infrastructure/
-    ├── repository/          implémentations des repositories : mémoire, fichier
-    └── implementation/      MLflow, générateur de données de dev
+    ├── repository/          implémentations des repositories : mémoire, MongoDB, fichier
+    └── implementation/      MLflow, RabbitMQ, télémétrie (Traceway), générateur de dev
+airflow/                     image Airflow, DAG de réentraînement et son test de chargement
+etl_simulator/               ETL simulé : génération et labellisation des commandes (dev, test)
+docker/                      configuration des services (comptes MongoDB de test)
 notebooks/                   notebook d'exploration d'origine
 order.json                   exemple de commande
 tests/                       tests pytest
-.github/workflows/           CI (ci.yml) et CD (cd.yml)
+.github/workflows/           CI (ci.yml), CD (cd.yml), release (release.yml), origine des commits de main (origine.yml)
 ```
 
 ## Qualité du code
@@ -269,6 +274,14 @@ pytest
 | `test_ml_predict.py` | La décision selon le seuil, l'arrondi de la probabilité, la version et l'horodatage |
 | `test_api.py` | Les routes, les statuts 200/401/422/500/503, la clé d'API, la validation stricte, le contrat de réponse de `/predict`, et l'isolation de l'API (elle n'importe ni MLflow ni le code d'entraînement) |
 | `test_training.py` | L'entraînement et ses métriques, le service d'entraînement, les stockages du modèle et des commandes, puis l'assemblage complet de bout en bout |
+| `test_promotion.py` | Le réentraînement : le challenger ne remplace le champion que s'il est meilleur sur le même jeu de test |
+| `test_canary_predict.py` | Le canary : répartition 90/10 stable par `order_id`, `order_id` généré s'il manque, canary absent = modèle stable seul |
+| `test_order_repository.py` | Le contrat commun des repositories de commandes, mémoire et MongoDB |
+| `test_etl_labeler.py` | L'ETL simulé en mode `label` : labellisation des commandes écrites par l'ERP |
+| `test_express_streaming.py` | Le flux temps réel : publication dans RabbitMQ, consommation, interface du logisticien |
+| `test_observability.py` | La télémétrie : traces, logs reliés par `trace_id`, métriques métier, dérive (PSI) |
+
+Les tests MongoDB et RabbitMQ tournent sur de vrais serveurs si `TEST_MONGO_URL` et `TEST_RABBITMQ_URL` sont définies (en CI : services du job), et sont sautés sinon.
 
 Les classes reçoivent leurs dépendances au lieu de les créer : les tests leur passent un modèle ou un tracker MLflow factice. Ils sont rapides et ne dépendent pas d'un entraînement préalable.
 
