@@ -207,7 +207,7 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod restart api
 
 Le MongoDB des analystes est un service externe, sur une autre machine, alimenté par l'ERP dans un seul sens : `train` le joint par l'adresse de `TRAINING_SOURCE_URL`, sans réseau Docker partagé. L'API ne s'y connecte jamais.
 
-Faute de serveur, l'ERP et ce MongoDB sont simulés par le dossier `erp_prod_test`, séparé de l'application. Il se lance dans ses propres conteneurs et publie MongoDB sur le port 27117 de sa machine, qui évite un éventuel MongoDB déjà installé sur le poste (service Windows sur 27017). Son PostgreSQL utilise le port 5432 (`POSTGRES_PORT` pour en changer) :
+Faute de serveur, l'ERP et ce MongoDB sont simulés par le dossier `erp_prod_test`, séparé de l'application. Il se lance dans ses propres conteneurs et publie MongoDB sur le port 27117 de sa machine, qui évite un éventuel MongoDB déjà installé sur le poste (service Windows sur 27017). Son PostgreSQL publie le port 15433 plutôt que 5432, souvent déjà pris par un PostgreSQL du poste (`POSTGRES_PORT` pour en changer) :
 
 ```powershell
 docker compose -f erp_prod_test/docker-compose.erp.yml up -d --build
