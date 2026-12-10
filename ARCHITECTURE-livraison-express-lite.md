@@ -111,7 +111,7 @@ Ce document décrit  `src/app/`.
 src/app/
 ├── __init__.py
 ├── __main__.py                  # point d'entrée python -m
-├── cli.py                       # serve, train, predict
+├── cli.py                       # serve, train, predict, logisticien
 ├── config.py                    # configuration par environnement
 ├── domain/
 │   ├── entities/
@@ -121,36 +121,48 @@ src/app/
 │   └── interface/               # interfaces (ABC)
 │       ├── order_repository_interface.py
 │       ├── model_repository_interface.py
-│       └── experiment_tracker_interface.py
+│       ├── experiment_tracker_interface.py
+│       └── express_publisher_interface.py
 ├── core/
 │   ├── core.py                  # racine de composition
 │   ├── training_service.py      # cas d'usage « entraîner le modèle »
+│   ├── promotion_policy.py      # challenger contre champion
 │   ├── training_result.py       # résultat d'un entraînement
 │   └── learning/
 │       ├── ml_pipeline.py       # prétraitement + classifieur
 │       ├── ml_predict.py        # prédiction
+│       ├── canary_predict.py    # canary 90/10 entre deux modèles
 │       ├── ml_trainer.py        # entraînement et métriques
+│       ├── data_drift.py        # dérive des données (PSI)
 │       ├── order_feature.py     # contrat des features
-│       └── train_test_splitter.py
+│       ├── train_test_splitter.py
+│       └── chronological_train_test_splitter.py
 ├── infrastructure/
 │   ├── repository/              # implémentations des repositories
 │   │   ├── in_memory_order_repository.py
+│   │   ├── mongo_order_repository.py
 │   │   └── file_model_repository.py
 │   └── implementation/
 │       ├── mlflow_tracker.py    # suivi des entraînements avec MLflow
+│       ├── rabbitmq_express_publisher.py  # publication des commandes express
+│       ├── telemetry.py         # traces, logs et métriques vers Traceway
 │       └── dev/
 │           └── order_generator.py
-└── api/
-    └── app.py                   # FastAPI et endpoints
+├── api/
+│   ├── app.py                   # FastAPI et endpoints
+│   └── order_request.py         # validation stricte des commandes
+└── logistician/
+    ├── app.py                   # interface du logisticien
+    └── express_order_consumer.py  # consommateur RabbitMQ
 ```
 
 | Couche | Question | Exemples |
 |---|---|---|
 | `domain` | Qu'est-ce qu'une commande ou prédiction, et de quoi l'application a-t-elle besoin ? | `OrderEntity`, `PredictionEntity`, interfaces |
 | `core/learning` | Comment transformer les données et utiliser le modèle ? | `MLPipeline`, `MLPredict` |
-| `infrastructure` | Où sont les données et l'artefact ? | mémoire, fichier Joblib, MLflow |
+| `infrastructure` | Où sont les données et l'artefact ? | mémoire, MongoDB, fichier Joblib, MLflow, RabbitMQ |
 | `api` | Comment exposer le service HTTP ? | FastAPI, `/predict` |
-| `cli` | Comment lancer un job ou une prédiction ? | `serve`, `train`, `predict` |
+| `cli` | Comment lancer un job ou une prédiction ? | `serve`, `train`, `predict`, `logisticien` |
 | `config` | Comment changer le comportement sans modifier le code ? | `.env`, variables |
 
 ---
@@ -603,7 +615,7 @@ Ce qui est en place : source MongoDB, réentraînement orchestré par Airflow av
 flowchart LR
     A[Aujourd'hui<br/>une machine] --> B[VPS<br/>reverse proxy, HTTPS, OAuth2]
     B --> C[Déploiement automatique<br/>par la CD]
-    C --> D[Alertmanager, Grafana]
+    C --> D[Alertes et SLO<br/>décrits dans le dépôt]
     D --> E[Model Registry<br/>historique des prédictions]
 ```
 

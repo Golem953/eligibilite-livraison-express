@@ -75,6 +75,10 @@ services:
 
   api:
     <<: *app
+    # Lecture seule : seul l'entraînement écrit le modèle, un pickle qui exécute du code au
+    # chargement ; une API compromise ne peut pas en déposer un piégé (ADR-0007).
+    volumes:
+      - app_data:/data:ro
     ports:
       # 8001 : le port 8000 reste libre pour l'environnement de dev.
       - "127.0.0.1:${API_PORT:-8001}:8000"

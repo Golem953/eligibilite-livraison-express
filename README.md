@@ -233,24 +233,29 @@ La performance du modèle (scores sur les commandes récentes, dérive des donn�
 ```text
 src/app/
 ├── __main__.py              point d'entrée python -m
-├── cli.py                   commandes serve, train, predict
+├── cli.py                   commandes serve, train, predict, logisticien
 ├── config.py                configuration lue depuis l'environnement et .env
-├── api/app.py               API FastAPI
+├── api/                     API FastAPI (app.py) et validation des commandes (order_request.py)
+├── logistician/             interface du logisticien et consommateur RabbitMQ
 ├── core/
 │   ├── core.py              racine de composition : assemble l'API et l'entraînement
 │   ├── training_service.py  cas d'usage « entraîner le modèle »
+│   ├── promotion_policy.py  challenger contre champion
 │   ├── training_result.py   résultat d'un entraînement
-│   └── learning/            pipeline, entraînement, prédiction, contrat des variables
+│   └── learning/            pipeline, entraînement, prédiction, canary, dérive (PSI)
 ├── domain/
 │   ├── entities/            commande, prédiction, model card (un fichier par classe)
 │   └── interface/           interfaces (ABC) : *_interface.py
 └── infrastructure/
-    ├── repository/          implémentations des repositories : mémoire, fichier
-    └── implementation/      MLflow, générateur de données de dev
+    ├── repository/          implémentations des repositories : mémoire, MongoDB, fichier
+    └── implementation/      MLflow, RabbitMQ, télémétrie (Traceway), générateur de dev
+airflow/                     image Airflow, DAG de réentraînement et son test de chargement
+etl_simulator/               ETL simulé : génération et labellisation des commandes (dev, test)
+docker/                      configuration des services (comptes MongoDB de test)
 notebooks/                   notebook d'exploration d'origine
 order.json                   exemple de commande
 tests/                       tests pytest
-.github/workflows/           CI (ci.yml) et CD (cd.yml)
+.github/workflows/           CI (ci.yml), CD (cd.yml), release (release.yml), origine des commits de main (origine.yml)
 ```
 
 ## Qualité du code
@@ -269,6 +274,14 @@ pytest
 | `test_ml_predict.py` | La décision selon le seuil, l'arrondi de la probabilité, la version et l'horodatage |
 | `test_api.py` | Les routes, les statuts 200/401/422/500/503, la clé d'API, la validation stricte, le contrat de réponse de `/predict`, et l'isolation de l'API (elle n'importe ni MLflow ni le code d'entraînement) |
 | `test_training.py` | L'entraînement et ses métriques, le service d'entraînement, les stockages du modèle et des commandes, puis l'assemblage complet de bout en bout |
+| `test_promotion.py` | Le réentraînement : le challenger ne remplace le champion que s'il est meilleur sur le même jeu de test |
+| `test_canary_predict.py` | Le canary : répartition 90/10 stable par `order_id`, `order_id` généré s'il manque, canary absent = modèle stable seul |
+| `test_order_repository.py` | Le contrat commun des repositories de commandes, mémoire et MongoDB |
+| `test_etl_labeler.py` | L'ETL simulé en mode `label` : labellisation des commandes écrites par l'ERP |
+| `test_express_streaming.py` | Le flux temps réel : publication dans RabbitMQ, consommation, interface du logisticien |
+| `test_observability.py` | La télémétrie : traces, logs reliés par `trace_id`, métriques métier, dérive (PSI) |
+
+Les tests MongoDB et RabbitMQ tournent sur de vrais serveurs si `TEST_MONGO_URL` et `TEST_RABBITMQ_URL` sont définies (en CI : services du job), et sont sautés sinon.
 
 Les classes reçoivent leurs dépendances au lieu de les créer : les tests leur passent un modèle ou un tracker MLflow factice. Ils sont rapides et ne dépendent pas d'un entraînement préalable.
 

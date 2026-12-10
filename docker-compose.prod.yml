@@ -135,6 +135,10 @@ services:
 
   api:
     <<: *app
+    # Lecture seule : seul l'entraînement écrit le modèle, un pickle qui exécute du code au
+    # chargement ; une API compromise ne peut pas en déposer un piégé (ADR-0007).
+    volumes:
+      - app_data:/data:ro
     ports:
       # Uniquement sur la machine : le reverse proxy expose l'API (ADR-0003, ADR-0004).
       - "127.0.0.1:${API_PORT:-8000}:8000"

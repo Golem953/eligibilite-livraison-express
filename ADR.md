@@ -51,7 +51,7 @@ Raisons :
 ### Conséquences
 
 - **L'API reste sans état** : une prédiction n'existe que dans la réponse et dans les logs. On ne peut ni auditer une prédiction passée, ni mesurer la qualité du modèle sur le trafic réel.
-- **La qualité d'un modèle se juge avant sa mise en service**, sur le jeu de test tiré de MongoDB (ADR-0016). Pendant un canary (ADR-0005), la comparaison du stable et du canary se fait sur les logs de l'API.
+- **La qualité d'un modèle se juge avant sa mise en service**, sur le jeu de test tiré de MongoDB (ADR-0016). Pendant un canary (ADR-0005), la comparaison du stable et du canary se fait sur les logs de l'API et sur le compteur `livraison.predictions` de Traceway, par version du modèle (ADR-0008).
 - **Deux implémentations de `OrderRepositoryInterface`** : `InMemoryOrderRepository` (dev, tests) et `MongoOrderRepository` (test, prod), choisies par `TRAINING_SOURCE_URL` dans `core/core.py`. Le métier ne dépend pas du moteur.
 - **Validation à la lecture** : MongoDB n'impose aucun schéma. `MongoOrderRepository` convertit chaque document en `OrderEntity` et écarte, en le comptant, tout document incomplet ou mal typé (ADR-0015).
 - **Dépendance au MongoDB des analystes** : s'il est indisponible, l'entraînement échoue et le modèle en service reste en place. L'API, elle, n'en dépend pas.
@@ -170,15 +170,15 @@ La plateforme doit :
 
 **Option A : Docker Compose, avec un fichier Compose par environnement (`dev`, `test`, `prod`). La prod tourne d'abord en local, puis sur un VPS, avec le même `docker-compose.prod.yml`.**
 
-| Environnement | Fichiers | Image de l'application | Données d'entraînement | Services en plus de `api`, `train` et `mlflow` |
+| Environnement | Fichiers | Image de l'application | Données d'entraînement | Services en plus de `api`, `train`, `mlflow`, `rabbitmq` et `logisticien` |
 |---|---|---|---|---|
-| Dev (sur son poste, `feat/*`, `dev`) | `docker-compose.dev.yml` + `.env.dev` | Construite, étape `dev` (avec pytest et ruff) | En mémoire par défaut ; MongoDB et ETL simulés avec le profil `etl` | `mongodb`, `etl-simulator` (profil `etl`) |
+| Dev (sur son poste, `feat/*`, `dev`) | `docker-compose.dev.yml` + `.env.dev` | Construite, étape `dev` (avec pytest et ruff) | En mémoire par défaut ; MongoDB et ETL simulés avec le profil `etl` | `mongodb`, `etl-simulator` (profil `etl`) ; `traceway`, `traceway-bootstrap` (profil `monitoring`) |
 | Test (`release/*`, `hotfix/*`) | `docker-compose.test.yml` + `.env.test` | Construite, étape `test`, identique à `prod` | MongoDB de test avec authentification, alimenté par l'ETL simulé | `mongodb`, `etl-simulator` |
-| Prod (`main`) | `docker-compose.prod.yml` + `.env.prod` | Publiée sur GitHub Container Registry par la CD, choisie par `APP_VERSION` | MongoDB de l'ERP, externe, en lecture seule (ADR-0015) | Airflow et sa base, `docker-proxy` (ADR-0016) |
+| Prod (`main`) | `docker-compose.prod.yml` + `.env.prod` | Publiée sur GitHub Container Registry par la CD, choisie par `APP_VERSION` | MongoDB des analystes, externe, en lecture seule (ADR-0015) | `traceway`, `traceway-bootstrap` (ADR-0008) ; Airflow et sa base, `docker-proxy` (ADR-0016) |
 
 - **Un fichier complet par environnement**, plutôt qu'un fichier unique avec des profils ou des surcharges : les environnements n'ont ni les mêmes services ni la même origine d'image. Chaque fichier se lit seul et montre exactement ce qui tourne.
 - **La même image de la validation à la prod** : l'étape `test` du `Dockerfile` est identique à `prod`. Ce qui a été validé sur une release est ce qui part en production.
-- **Seule la configuration change d'une machine à l'autre** : le fichier `.env.<environnement>`, passé à Compose avec `--env-file` dont les valeurs de référence sont dans les GitHub Environments `development`, `test` et `production`.
+- **Seule la configuration change d'une machine à l'autre** : le fichier `.env.<environnement>`, passé à Compose avec `--env-file`, dont les valeurs de référence sont dans les GitHub Environments `development`, `test` et `production`.
 - **Kubernetes et les services managés sont écartés** tant que l'application tient sur une machine et n'a pas besoin de mise à l'échelle.
 
 ### Conséquences
@@ -239,11 +239,14 @@ L'application ne tourne aujourd'hui que sur le poste du développeur. Il n'exist
 | API | conteneur `api` | Container Apps | ECS Fargate | Cloud Run |
 | Commandes (MongoDB des analystes) | service externe | Azure Cosmos DB for MongoDB | Amazon DocumentDB | MongoDB Atlas |
 | Modèle et runs MLflow | volume `app_data` | Blob Storage | S3 | Cloud Storage |
+| Orchestration | Airflow (conteneurs) | Data Factory (Airflow géré) | MWAA | Cloud Composer |
+| Flux temps réel | RabbitMQ (conteneur) | Service Bus | Amazon MQ (RabbitMQ) | Pub/Sub |
+| Observabilité | Traceway (conteneur) | Azure Monitor | CloudWatch et X-Ray | Cloud Monitoring et Cloud Trace |
 | Secrets | fichier `.env` | Key Vault | Secrets Manager | Secret Manager |
 
 ### Conséquences
 
-- **En local, rien ne doit être joignable depuis le réseau.** Les ports publiés par le compose (API 8000, MLflow 5000, Airflow 8080) doivent n'écouter que sur la machine (`127.0.0.1:8000:8000`). Sinon, un portable connecté à un réseau Wi-Fi partagé les exposerait (ADR-0007). Hors Docker, `serve` écoute déjà sur `127.0.0.1` par défaut.
+- **En local, rien ne doit être joignable depuis le réseau.** Les ports publiés par le compose (API 8000, MLflow 5000, logisticien 8090, Traceway 8100, interface de RabbitMQ 15672, Airflow 8080) doivent n'écouter que sur la machine (`127.0.0.1:8000:8000`). Sinon, un portable connecté à un réseau Wi-Fi partagé les exposerait (ADR-0007). Hors Docker, `serve` écoute déjà sur `127.0.0.1` par défaut.
 - **Sur le VPS** : choisir un hébergeur européen (données hébergées dans l'Union européenne), durcir le serveur (ADR-0007) et réserver un nom de domaine pour le certificat HTTPS (ADR-0007).
 - **Dimensionnement indicatif du VPS**, 4 vCPU et 8 Go de mémoire : Airflow (2 à 2,5 Go), Traceway (≈ 1,5 Go), l'API, MLflow, RabbitMQ et l'entraînement de nuit, qui charge les données en mémoire. Détail par conteneur et coûts comparés : [BUDGET.md](BUDGET.md).
 - **Pas de garantie de disponibilité** : acceptable à ce stade du projet.
@@ -395,7 +398,6 @@ Raisons :
 ### Points restant ouverts
 
 - **Date et modalités du transfert** du compte administrateur, avant la fin du contrat de l'alternant.
-- **Tests sur un vrai MongoDB en CI** (service container), en plus de la collection factice.
 
 ---
 
@@ -536,19 +538,19 @@ En dev, les commandes sont en mémoire par défaut (ADR-0001) : l'option A ne co
   | `etl_writer` | lecture et écriture (`readWrite`) sur `livraison_express` | l'ETL simulé, en test uniquement. En prod, c'est l'ERP qui écrit |
 
 - **Isolement réseau** :
-  - MongoDB et MLflow ne sont pas joignables depuis l'extérieur. Leurs ports ne sont publiés que sur `127.0.0.1`, et les commandes lancées depuis un poste passent par un tunnel SSH ;
+  - MongoDB, MLflow, RabbitMQ, Traceway et l'interface du logisticien ne sont pas joignables depuis l'extérieur. Leurs ports ne sont publiés que sur `127.0.0.1` (le MongoDB de test n'en publie aucun), et les accès depuis un poste passent par un tunnel SSH ;
   - pare-feu du VPS : seuls SSH (22), HTTP (80) et HTTPS (443) sont ouverts ;
   - connexion SSH par clé uniquement, sans mot de passe.
 - **MLflow** : interface et API réservées à l'équipe, par tunnel SSH. Si une exposition devient nécessaire : authentification intégrée de MLflow (`mlflow server --app-name basic-auth`) derrière HTTPS.
 - **Artéfacts du modèle** :
-  - l'API ne charge un modèle que depuis le registre MLflow (ADR-0002) ou un dossier en lecture seule pour elle ;
-  - le format `skops`, déjà utilisé par `MLTrainer` pour MLflow (`skops_trusted_types`), est préféré au pickle, car il n'exécute pas de code arbitraire au chargement.
+  - l'API charge le modèle depuis le volume `app_data`, **monté en lecture seule pour elle** : seul l'entraînement peut y écrire un modèle (ADR-0002). Un `.joblib` étant un pickle, qui exécute du code au chargement, c'est ce qui empêche une API compromise d'y déposer un modèle piégé ;
+  - le format `skops`, déjà utilisé par `MLTrainer` pour MLflow (`skops_trusted_types`), sera préféré au pickle pour le modèle servi, car il n'exécute pas de code arbitraire au chargement.
 - **Secrets** :
-  - `.env` jamais versionné (déjà exclu par `.gitignore`) ni copié dans les images (`.dockerignore` à créer, ADR-0003) ;
+  - `.env` jamais versionné (déjà exclu par `.gitignore`) ni copié dans les images (exclu par `.dockerignore`, ADR-0003) ;
   - sur le VPS, fichier lisible par son seul propriétaire (`chmod 600`) ;
   - mots de passe différents par environnement, changés en cas de fuite.
   - sur GitHub, les valeurs sensibles sont des **secrets** d'Environment (chiffrés, jamais relisibles) et le reste des variables (README, « Variables d'environnement Docker »).
-- **Chiffrement en transit** : HTTPS pour l'API (partie « Entrées et sorties de l'API »). Les échanges avec MongoDB et MLflow restent sur le réseau Docker interne de la machine, ou passent par le tunnel SSH.
+- **Chiffrement en transit** : HTTPS pour l'API (partie « Entrées et sorties de l'API »). Les échanges avec MongoDB, MLflow, RabbitMQ et Traceway restent sur le réseau Docker interne de la machine, ou passent par le tunnel SSH. Le MongoDB des analystes, externe, est joint en lecture seule (ADR-0015).
 - **Sauvegardes** : celles du MongoDB des analystes, à vérifier (sinon un `mongodump` quotidien), l'export de la base d'Airflow (`pg_dump`) et l'archive du volume `app_data` (modèle et runs MLflow), stockés hors du VPS, avec un test de restauration régulier.
 - **Génération de données synthétiques** : interdite quand `APP_ENV=prod`, ou soumise à une confirmation explicite.
 
@@ -578,10 +580,10 @@ En dev, les commandes sont en mémoire par défaut (ADR-0001) : l'option A ne co
 
 - **Trois configurations à maintenir** : en dev, MongoDB sans authentification ; en test, `docker/mongo/init-users.js` crée les comptes séparés ; en prod, l'équipe les crée avec le compte administrateur. Le code ne fait pas la différence : il reçoit simplement une URL de connexion différente (`TRAINING_SOURCE_URL`).
 - **Les erreurs de droits n'apparaissent pas en dev** : sans authentification, tout est permis. C'est l'environnement de test, configuré comme la prod, qui les détecte.
-- **À implémenter**, au moment de la mise en place de la base et de MLflow :
-  - les comptes MongoDB de prod, créés par l'équipe une fois le compte administrateur obtenu (en test, `init-users.js` le fait déjà) ;
-  - les ports liés à `127.0.0.1` dans le compose ;
-  - le chargement du modèle en `skops` dans `MlflowModelRepository` ;
+- **Fait** : ports publiés sur `127.0.0.1` seulement ; volume du modèle en lecture seule pour l'API ; comptes MongoDB séparés en test (`init-users.js`) ; secrets GitHub en prod.
+- **À implémenter** :
+  - les comptes MongoDB de prod, créés par l'équipe une fois le compte administrateur obtenu ;
+  - le chargement du modèle servi au format `skops` ;
   - le garde-fou de la génération de données ;
   - le script de sauvegarde.
 - **RGPD** : les commandes de l'ERP sont des données pseudonymisées (`order_id`) ; registre du traitement, minimisation, conservation et décision automatisée sont traités dans [RGPD.md](RGPD.md).
@@ -1041,17 +1043,16 @@ L'entraînement doit :
 - **Isolation** : la racine de composition `core/core.py` propose deux assemblages, `build_prediction_service` pour l'API et `build_training_service` pour l'entraînement. L'API n'importe ni MLflow ni le code d'entraînement, ce qu'un test vérifie (`test_api_does_not_import_training_code`).
 - **Pas d'état global** : chaque point d'entrée crée sa configuration (`Settings`) et ses objets ; aucune classe métier ne lit la configuration elle-même. Les tests construisent leurs propres objets, sans configuration qui fuit d'un test à l'autre.
 - **Imports relatifs dans tout le package** : le même code se lance avec `python -m src.app` depuis la racine du dépôt, et avec `python -m app` dans les images Docker, où il est copié sous le nom `app`.
-- **Données d'entraînement** : `train` lit les commandes labellisées dans la base (ADR-0001) et non plus le générateur en mémoire. La génération de données synthétiques devient une commande séparée qui alimente la base de dev ; elle n'est pas du code de production.
+- **Données d'entraînement** : `train` lit les commandes labellisées choisies par `TRAINING_SOURCE_URL` : le générateur synthétique (`memory://`) en dev, le MongoDB des analystes en test et en prod (ADR-0015).
 - **Préparation des variables dans le pipeline** : le nettoyage et la préparation des variables restent intégrés au pipeline scikit-learn (`MLPipeline`) enregistré dans MLflow. Cela garantit un traitement identique à l'entraînement et à la prédiction.
 - **La model card est construite à partir du contrat** : `TrainingService` utilise `FEATURE_COLUMNS` et lit le type de modèle dans le pipeline, sans rien recopier en dur (DRY).
-- **Autres commandes possibles** sur le même modèle : calcul des métriques réelles en production, promotion d'une version, alimentation de la base de dev.
+- **Trois points d'entrée, une seule image** : `serve` (l'API), `train` (l'entraînement) et `logisticien` (l'interface du flux temps réel, ADR-0017). En prod, Airflow lance `train` chaque nuit dans l'image publiée (ADR-0016).
 
 ### Points restant ouverts
 
-- **Déclenchement** : manuel, planifié (cron), sur condition de données (N nouvelles commandes labellisées), sur dégradation des métriques en production, ou sur changement de code (CI) ?
-- **Image Docker** : une seule image partagée lancée avec deux commandes (`serve` / `train`), ou deux images distinctes ?
-- **Promotion en production** et **rechargement du modèle par l'API** (repris de l'ADR-0002) : automatiques ou manuels ?
+Les trois questions ouvertes à l'origine sont tranchées par l'ADR-0016 : déclenchement chaque nuit s'il est arrivé assez de nouvelles commandes labellisées ; une seule image, lancée avec des commandes différentes ; promotion automatique si le nouveau modèle bat le modèle en service, puis redémarrage de l'API par le DAG.
 
+- **Déclenchement sur dégradation** : réentraîner aussi quand la dérive des données ou les scores du modèle en service se dégradent (ADR-0011).
 ---
 
 ## ADR-0015 — Quelle base de l'ERP utiliser comme source des données d'entraînement
@@ -1149,7 +1150,7 @@ Comparer deux scores mesurés sur des jeux de test différents ne prouve rien : 
   - un compte MongoDB en lecture seule sur `livraison_express.orders` pour l'entraînement (rôle `read`), créé par l'équipe avec le compte administrateur transmis par l'alternant ;
   - l'authentification MongoDB activée en CI et en prod ;
   - le port MongoDB lié à `127.0.0.1`, et l'accès depuis un poste par tunnel SSH.
-- **Tests de contrat** : la même suite vérifie `InMemoryOrderRepository` et `MongoOrderRepository` (`tests/test_order_repository.py`), avec une collection MongoDB factice. Reste à la faire tourner aussi sur un vrai MongoDB, avec un service container en CI.
+- **Tests de contrat** : la même suite vérifie `InMemoryOrderRepository` et `MongoOrderRepository` (`tests/test_order_repository.py`), avec une collection MongoDB factice, et sur un vrai MongoDB lancé comme service de la CI (`TEST_MONGO_URL`).
 - **Label ajouté par un labelliseur simulé** : l'ERP simulé (`erp_prod_test`) écrit ses commandes sans label. `etl_simulator`, en mode `label` (`etl_simulator/docker-compose.labeler.yml`), joue le résultat réel des livraisons : il ajoute `express_eligible` aux commandes qui n'en ont pas, avec la règle métier cachée du notebook, sans toucher au reste du document. Le label est tiré à partir de l'`order_id`, donc stable même si l'ERP réécrit une commande. Une commande à laquelle la règle ne s'applique pas (variable à `null`, valeur inconnue) reste sans label, donc hors de l'entraînement. En dev et en test, le mode `generate` écrit des commandes déjà labellisées, comme avant.
 - **Passation avant la fin du contrat de l'alternant** : documenter la base (collections, index, sauvegardes, alimentation par l'ERP) et désigner un responsable dans l'équipe.
 - **Un historique plus court** : pas de saisonnalité sur plusieurs années. C'est accepté tant que les métriques du modèle restent bonnes.
@@ -1222,7 +1223,7 @@ Raisons :
 - **Le DAG est actif dès son chargement** (`DAGS_ARE_PAUSED_AT_CREATION=false`). Au premier démarrage, Airflow lance aussitôt le run de la dernière nuit passée.
 - **Comportement de `train` en dev** : il se compare aussi au modèle existant. Avec les mêmes données synthétiques, le nouveau modèle est identique, donc pas meilleur : le modèle existant est conservé.
 - **Coût** : six conteneurs de plus sur la machine de prod (Airflow, sa base et le proxy Docker), qui doit avoir la mémoire nécessaire.
-- **Remplacement direct, pour l'instant** : le modèle promu est servi à tout le trafic après le redémarrage de l'API. Le canary de l'ADR-0005 reste à implémenter : le DAG écrira alors le modèle promu à `CANARY_MODEL_PATH`, et il sera d'abord servi à 10 % des commandes.
+- **Remplacement direct, pour l'instant** : le modèle promu est servi à tout le trafic après le redémarrage de l'API. La répartition du canary est implémentée dans l'API (ADR-0005), mais le DAG n'écrit pas encore le modèle promu à `CANARY_MODEL_PATH` : il remplace directement le modèle en service.
 
 ### Points restant ouverts
 
