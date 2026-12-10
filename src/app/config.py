@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     # Clés acceptées dans l'en-tête X-API-Key de /predict, séparées par des virgules
     # (ADR-0007). Vide : /predict refuse toutes les requêtes (401).
     api_keys: str = ""
-    # Serveur RabbitMQ du flux temps réel (ADR-0015), par exemple
+    # Serveur RabbitMQ du flux temps réel (ADR-0017), par exemple
     # `amqp://utilisateur:mot_de_passe@rabbitmq:5672/%2F`. Vide : rien n'est publié.
     rabbitmq_url: str = ""
     # DEBUG | INFO | WARNING | ERROR
@@ -49,10 +49,10 @@ class Settings(BaseSettings):
     canary_percent: int = Field(default=0, ge=0, le=100)
     canary_model_path: str = "notebooks/artifacts/canary/express_delivery_model.joblib"
     canary_model_version: str = "canary"
-    # Source des commandes de l'entraînement (ADR-0013) : `memory://` (données
+    # Source des commandes de l'entraînement (ADR-0015) : `memory://` (données
     # synthétiques) ou `mongodb://hôte:27017/livraison_express` (commandes de l'ERP).
     training_source_url: str = "memory://"
-    # Promotion (ADR-0014) : le nouveau modèle remplace le modèle en service seulement si
+    # Promotion (ADR-0016) : le nouveau modèle remplace le modèle en service seulement si
     # cette métrique, mesurée sur le même jeu de test, le dépasse d'au moins ce gain.
     promotion_metric: str = "f1_score"
     promotion_min_gain: float = 0.0

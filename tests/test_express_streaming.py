@@ -1,4 +1,4 @@
-"""Flux des commandes express par RabbitMQ (ADR-0015) : publieur, consommateur, interface.
+"""Flux des commandes express par RabbitMQ (ADR-0017) : publieur, consommateur, interface.
 
 Le test de bout en bout tourne si `TEST_RABBITMQ_URL` désigne un serveur RabbitMQ (en CI :
 le service RabbitMQ du job). Sans lui, il est sauté.

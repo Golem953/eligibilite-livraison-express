@@ -1,7 +1,7 @@
 """API HTTP de livraison express : prédiction et santé.
 
 Chaque commande éligible à l'express est aussi publiée dans RabbitMQ pour le logisticien
-(ADR-0015).
+(ADR-0017).
 """
 
 from __future__ import annotations

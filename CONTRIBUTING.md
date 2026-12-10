@@ -124,7 +124,7 @@ Du poste du développeur à la production :
 ```mermaid
 flowchart TB
     DEV["Poste du développeur<br/>docker-compose.dev.yml"] -->|push feat/*| PRD["PR feat/* → dev"]
-    PRD -->|"CI : Ruff, pytest + MongoDB, DAG Airflow"| D[dev]
+    PRD -->|"CI : Ruff, pytest + MongoDB + RabbitMQ, DAG Airflow"| D[dev]
     D -->|bouton Release| R[release/x.y.z]
     R -->|"déployée à la main sur la machine de test<br/>docker-compose.test.yml"| TEST[Validation en test]
     R --> PRM["PR release/x.y.z → main"]
@@ -143,7 +143,7 @@ Quatre workflows GitHub Actions, dans `.github/workflows/` :
 
 | Workflow | Déclenchement | Étapes |
 |---|---|---|
-| `ci.yml` (CI) | push sur `dev`, `release/*` et `hotfix/*` ; pull request vers `dev` ou `main` | Ruff ; pytest, avec un MongoDB jetable pour les tests sur une vraie base ; chargement du DAG Airflow dans l'image Airflow de la prod (`airflow/check_dag.py`). Build de l'image `prod` (sans publication) **uniquement sur `release/*` et `hotfix/*`** : aucune image n'est construite avant la release |
+| `ci.yml` (CI) | push sur `dev`, `release/*` et `hotfix/*` ; pull request vers `dev` ou `main` | Ruff ; pytest, avec un MongoDB et un RabbitMQ jetables pour les tests sur de vrais serveurs ; chargement du DAG Airflow dans l'image Airflow de la prod (`airflow/check_dag.py`). Build de l'image `prod` (sans publication) **uniquement sur `release/*` et `hotfix/*`** : aucune image n'est construite avant la release |
 | `origine.yml` | pull request vers `main` | Refuse toute branche source autre que `release/x.y.z` ou `hotfix/x.y.z`, ou une version déjà taguée |
 | `release.yml` (bouton) | *Actions → Release → Run workflow* | Calcule la version depuis le dernier tag, crée `release/x.y.z` sur `dev` et ouvre la PR vers `main` |
 | `cd.yml` (CD) | push sur `main`, c'est-à-dire le merge d'une `release/` ou d'un `hotfix/` | Version lue dans le nom de la branche, CI complète, publication de l'image sur ghcr.io, tag `vx.y.z`, release GitHub, suppression de la branche ; après un hotfix, PR de report vers `dev` |
@@ -169,7 +169,7 @@ Le `Dockerfile` contient une étape par environnement, et chaque branche Git Flo
 
 Chaque environnement a **un seul** fichier Compose, `docker-compose.<environnement>.yml` (`dev`, `test`, `prod`), complet et autonome, et son fichier de variables `.env.<environnement>`, passé à Compose avec `--env-file`. Les réglages communs (durcissement, volume, healthcheck) sont recopiés dans chacun : une modification commune se fait dans les trois.
 
-| Moment | Branche | Compose | Variables | Image | Base MongoDB (ADR-0013) |
+| Moment | Branche | Compose | Variables | Image | Base MongoDB (ADR-0015) |
 |---|---|---|---|---|---|
 | Développement sur son poste | `feat/*`, `dev` | `docker-compose.dev.yml` | `.env.dev` | `livraison-express:dev`, construite : tout le dépôt, avec pytest et ruff | Aucune par défaut (`memory://`) ; MongoDB et ETL simulés avec le profil `etl` |
 | Pull request de `dev` vers une release, ou correctif urgent | `release/<version>`, `hotfix/<version>` | `docker-compose.test.yml` | `.env.test` | `livraison-express:test`, construite : identique à la prod | MongoDB de test, avec authentification, alimenté par l'ETL simulé |
@@ -216,7 +216,7 @@ $env:MONGO_PORT = "27117"; docker compose -f docker-compose.erp.yml up -d --buil
 
 Sur le même poste, `TRAINING_SOURCE_URL=mongodb://host.docker.internal:27117/livraison_express`. Sur un autre poste, remplacer `host.docker.internal` par l'adresse IP de la machine de l'ERP.
 
-L'ERP simulé écrit ses commandes **sans label** : le résultat réel d'une livraison n'est connu qu'après coup. Sans label, `train` n'a rien à apprendre. Le labelliseur simulé joue ce résultat réel : il ajoute `express_eligible` aux nouvelles commandes, en continu, avec la règle métier cachée du notebook (ADR-0013) :
+L'ERP simulé écrit ses commandes **sans label** : le résultat réel d'une livraison n'est connu qu'après coup. Sans label, `train` n'a rien à apprendre. Le labelliseur simulé joue ce résultat réel : il ajoute `express_eligible` aux nouvelles commandes, en continu, avec la règle métier cachée du notebook (ADR-0015) :
 
 ```powershell
 docker compose -f etl_simulator/docker-compose.labeler.yml up -d --build
@@ -230,7 +230,7 @@ Les étapes `test` et `prod` étant identiques, l'image validée en release est 
 
 Airflow fait partie de `docker-compose.prod.yml` : il démarre avec la prod (commande ci-dessus), avec les secrets `AIRFLOW_*` de `.env.prod`.
 
-Le DAG `retrain_express_model` (`airflow/dags/`) tourne chaque nuit à 2 h. Il ne réentraîne que si au moins `RETRAIN_MIN_NEW_ORDERS` nouvelles commandes labellisées sont arrivées dans le MongoDB des analystes, avec l'image de prod (`APP_VERSION`). `train` ne remplace le modèle en service que si le nouveau est meilleur sur le même jeu de test, et Airflow ne redémarre l'API que dans ce cas (ADR-0014).
+Le DAG `retrain_express_model` (`airflow/dags/`) tourne chaque nuit à 2 h. Il ne réentraîne que si au moins `RETRAIN_MIN_NEW_ORDERS` nouvelles commandes labellisées sont arrivées dans le MongoDB des analystes, avec l'image de prod (`APP_VERSION`). `train` ne remplace le modèle en service que si le nouveau est meilleur sur le même jeu de test, et Airflow ne redémarre l'API que dans ce cas (ADR-0016).
 
 - Interface : <http://127.0.0.1:8080>, compte `admin` et mot de passe `AIRFLOW_ADMIN_PASSWORD`. Depuis un poste, par tunnel SSH.
 - Lancer un entraînement sans attendre la nuit : bouton *Trigger* du DAG, ou `docker compose -f docker-compose.prod.yml --env-file .env.prod exec airflow-scheduler airflow dags trigger retrain_express_model`.
@@ -296,12 +296,15 @@ ruff check .
 pytest
 ```
 
-Sans `TEST_MONGO_URL`, les tests sur un vrai MongoDB sont sautés : la collection factice couvre le même contrat. Pour les lancer comme la CI :
+Sans `TEST_MONGO_URL`, les tests sur un vrai MongoDB sont sautés : la collection factice couvre le même contrat. Sans `TEST_RABBITMQ_URL`, le test de bout en bout du flux express est sauté. Pour les lancer comme la CI (mêmes versions) :
 
 ```powershell
-docker run -d --rm --name mongo-test -p 127.0.0.1:27019:27017 mongo:8.3.13
-$env:TEST_MONGO_URL = "mongodb://localhost:27019/livraison_express_test"; pytest
-docker stop mongo-test
+docker run -d --rm --name mongo-test -p 127.0.0.1:27019:27017 mongo:7.0.48
+docker run -d --rm --name rabbitmq-test -p 127.0.0.1:5673:5672 -e RABBITMQ_DEFAULT_USER=test -e RABBITMQ_DEFAULT_PASS=test rabbitmq:4.4.1-management
+$env:TEST_MONGO_URL = "mongodb://localhost:27019/livraison_express_test"
+$env:TEST_RABBITMQ_URL = "amqp://test:test@localhost:5673/%2F"
+pytest
+docker stop mongo-test rabbitmq-test
 ```
 
 Pour vérifier le DAG Airflow comme la CI :

@@ -78,12 +78,12 @@ flowchart LR
 
 | Composant | Rôle | Décision |
 |---|---|---|
-| MongoDB des analystes | Seule source des commandes labellisées, alimentée par l'ERP dans un seul sens. Lue en lecture seule | ADR-0001, ADR-0006, ADR-0013 |
-| Labelliseur simulé | Joue le résultat réel des livraisons, que l'ERP simulé n'envoie pas | ADR-0013 |
-| Airflow, `train` | Réentraînement nocturne par lot ; le nouveau modèle ne remplace le champion que s'il fait mieux | ADR-0012, ADR-0014 |
+| MongoDB des analystes | Seule source des commandes labellisées, alimentée par l'ERP dans un seul sens. Lue en lecture seule | ADR-0001, ADR-0006, ADR-0015 |
+| Labelliseur simulé | Joue le résultat réel des livraisons, que l'ERP simulé n'envoie pas | ADR-0015 |
+| Airflow, `train` | Réentraînement nocturne par lot ; le nouveau modèle ne remplace le champion que s'il fait mieux | ADR-0014, ADR-0016 |
 | Volume `app_data`, MLflow | Modèle servi et historique des entraînements | ADR-0002 |
 | API | Prédiction (clé d'API, validation stricte, canary 90/10), publication des commandes express, métriques | ADR-0005, ADR-0007, ADR-0008 |
-| RabbitMQ, interface du logisticien | Flux temps réel : chaque commande express reste dans la file jusqu'à ce que le logisticien l'ait préparée | ADR-0015 |
+| RabbitMQ, interface du logisticien | Flux temps réel : chaque commande express reste dans la file jusqu'à ce que le logisticien l'ait préparée | ADR-0017 |
 | Traceway | Observabilité tout-en-un : traces de bout en bout (de `/predict` au logisticien, et des entraînements), logs reliés aux traces par `trace_id`, métriques, alertes et SLO | ADR-0008 à ADR-0011 |
 | MLflow | Performance du modèle et dérive des données, à chaque entraînement | ADR-0002, ADR-0011 |
 | GitHub Container Registry | Images publiées par la CD | ADR-0003 |
@@ -111,7 +111,7 @@ Ce document décrit  `src/app/`.
 src/app/
 ├── __init__.py
 ├── __main__.py                  # point d'entrée python -m
-├── cli.py                       # serve, train, predict
+├── cli.py                       # serve, train, predict, logisticien
 ├── config.py                    # configuration par environnement
 ├── domain/
 │   ├── entities/
@@ -121,36 +121,48 @@ src/app/
 │   └── interface/               # interfaces (ABC)
 │       ├── order_repository_interface.py
 │       ├── model_repository_interface.py
-│       └── experiment_tracker_interface.py
+│       ├── experiment_tracker_interface.py
+│       └── express_publisher_interface.py
 ├── core/
 │   ├── core.py                  # racine de composition
 │   ├── training_service.py      # cas d'usage « entraîner le modèle »
+│   ├── promotion_policy.py      # challenger contre champion
 │   ├── training_result.py       # résultat d'un entraînement
 │   └── learning/
 │       ├── ml_pipeline.py       # prétraitement + classifieur
 │       ├── ml_predict.py        # prédiction
+│       ├── canary_predict.py    # canary 90/10 entre deux modèles
 │       ├── ml_trainer.py        # entraînement et métriques
+│       ├── data_drift.py        # dérive des données (PSI)
 │       ├── order_feature.py     # contrat des features
-│       └── train_test_splitter.py
+│       ├── train_test_splitter.py
+│       └── chronological_train_test_splitter.py
 ├── infrastructure/
 │   ├── repository/              # implémentations des repositories
 │   │   ├── in_memory_order_repository.py
+│   │   ├── mongo_order_repository.py
 │   │   └── file_model_repository.py
 │   └── implementation/
 │       ├── mlflow_tracker.py    # suivi des entraînements avec MLflow
+│       ├── rabbitmq_express_publisher.py  # publication des commandes express
+│       ├── telemetry.py         # traces, logs et métriques vers Traceway
 │       └── dev/
 │           └── order_generator.py
-└── api/
-    └── app.py                   # FastAPI et endpoints
+├── api/
+│   ├── app.py                   # FastAPI et endpoints
+│   └── order_request.py         # validation stricte des commandes
+└── logistician/
+    ├── app.py                   # interface du logisticien
+    └── express_order_consumer.py  # consommateur RabbitMQ
 ```
 
 | Couche | Question | Exemples |
 |---|---|---|
 | `domain` | Qu'est-ce qu'une commande ou prédiction, et de quoi l'application a-t-elle besoin ? | `OrderEntity`, `PredictionEntity`, interfaces |
 | `core/learning` | Comment transformer les données et utiliser le modèle ? | `MLPipeline`, `MLPredict` |
-| `infrastructure` | Où sont les données et l'artefact ? | mémoire, fichier Joblib, MLflow |
+| `infrastructure` | Où sont les données et l'artefact ? | mémoire, MongoDB, fichier Joblib, MLflow, RabbitMQ |
 | `api` | Comment exposer le service HTTP ? | FastAPI, `/predict` |
-| `cli` | Comment lancer un job ou une prédiction ? | `serve`, `train`, `predict` |
+| `cli` | Comment lancer un job ou une prédiction ? | `serve`, `train`, `predict`, `logisticien` |
 | `config` | Comment changer le comportement sans modifier le code ? | `.env`, variables |
 
 ---
@@ -379,7 +391,7 @@ Les interfaces de `domain/interface/` décrivent seulement les opérations dont 
 
 | Interface | Méthodes | Implémentation lite | Limite |
 |---|---|---|---|
-| `OrderRepositoryInterface` | `save()`, `get()`, `get_training_data()` | dictionnaire en mémoire ; collection MongoDB des analystes (ADR-0013) | en mémoire : données perdues au redémarrage et non partagées |
+| `OrderRepositoryInterface` | `save()`, `get()`, `get_training_data()` | dictionnaire en mémoire ; collection MongoDB des analystes (ADR-0015) | en mémoire : données perdues au redémarrage et non partagées |
 | `ModelRepositoryInterface` | `save()`, `load()` | fichier local via Joblib | pas de registre complet ni de rollback |
 | `ExperimentTrackerInterface` | `log_run()` | MLflow | — |
 
@@ -424,7 +436,7 @@ build_training_service(settings)          commande train
   └─ TrainingService
 ```
 
-Le chargement au démarrage évite de relire le fichier à chaque requête. Il n'y a ni singleton ni état global : chaque point d'entrée crée sa configuration et ses objets, et les tests construisent les leurs. L'assemblage de l'entraînement importe MLflow à l'intérieur de la fonction : l'API ne le charge jamais (ADR-0012).
+Le chargement au démarrage évite de relire le fichier à chaque requête. Il n'y a ni singleton ni état global : chaque point d'entrée crée sa configuration et ses objets, et les tests construisent les leurs. L'assemblage de l'entraînement importe MLflow à l'intérieur de la fonction : l'API ne le charge jamais (ADR-0014).
 
 ---
 
@@ -596,14 +608,14 @@ Ce qui est en place : source MongoDB, réentraînement orchestré par Airflow av
 2. le déploiement sur la machine de prod reste manuel : la CD publie l'image sans la déployer (ADR-0003) ;
 3. pas encore d'OAuth2, de HTTPS ni de limite de débit : ils arriveront avec le reverse proxy du VPS (ADR-0007) ;
 4. les alertes et les SLO se configurent dans l'interface de Traceway, pas dans le dépôt ; la dérive des données (PSI) n'est visible que dans MLflow et dans les logs (ADR-0008, ADR-0011) ;
-5. l'interface du logisticien n'a pas d'authentification et ne gère qu'une file pour tous les secteurs (ADR-0015) ;
+5. l'interface du logisticien n'a pas d'authentification et ne gère qu'une file pour tous les secteurs (ADR-0017) ;
 6. l'API n'enregistre pas ses prédictions : pas d'audit ni de mesure de la qualité sur le trafic réel (ADR-0001).
 
 ```mermaid
 flowchart LR
     A[Aujourd'hui<br/>une machine] --> B[VPS<br/>reverse proxy, HTTPS, OAuth2]
     B --> C[Déploiement automatique<br/>par la CD]
-    C --> D[Alertmanager, Grafana]
+    C --> D[Alertes et SLO<br/>décrits dans le dépôt]
     D --> E[Model Registry<br/>historique des prédictions]
 ```
 

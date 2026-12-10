@@ -1,4 +1,4 @@
-"""`ExpressPublisherInterface` avec RabbitMQ et Pika, le module du cours #6 (ADR-0015).
+"""`ExpressPublisherInterface` avec RabbitMQ et Pika, le module du cours #6 (ADR-0017).
 
 L'API publie chaque commande express dans la file `commandes_express`. Le logisticien
 la consomme (`logistician/express_order_consumer.py`) : une commande reste dans la file
