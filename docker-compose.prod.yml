@@ -1,4 +1,4 @@
-# Environnement de production : l'application et son orchestrateur Airflow (ADR-0014).
+# Environnement de production : l'application et son orchestrateur Airflow (ADR-0016).
 #
 #   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 #   docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm train
@@ -11,7 +11,7 @@
 # Rien n'est construit ici : l'image est celle que la CD a publiée sur ghcr.io,
 # dans la version APP_VERSION (voir CONTRIBUTING.md, « CI/CD »).
 #
-# La base est le MongoDB des analystes (ADR-0013), alimenté par l'ERP dans un seul
+# La base est le MongoDB des analystes (ADR-0015), alimenté par l'ERP dans un seul
 # sens. C'est un service externe, sur une autre machine : ce compose ne le lance pas et ne partage aucun réseau Docker avec
 # lui. `train` s'y connecte par son adresse, donnée par TRAINING_SOURCE_URL, comme à
 # n'importe quel service distant. L'API ne s'y connecte jamais.
@@ -62,7 +62,7 @@ x-app: &app
     OTEL_EXPORTER_OTLP_HEADERS: Authorization=Bearer%20${TRACEWAY_TOKEN:?TRACEWAY_TOKEN manquant}
     # Clés acceptées par /predict (ADR-0007).
     API_KEYS: ${API_KEYS:?API_KEYS manquant}
-    # Flux temps réel (ADR-0015). Mot de passe en lettres et chiffres : il est dans une URL.
+    # Flux temps réel (ADR-0017). Mot de passe en lettres et chiffres : il est dans une URL.
     RABBITMQ_URL: amqp://livraison:${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD manquant}@rabbitmq:5672/%2F
     MODEL_PATH: /data/artifacts/express_delivery_model.joblib
     MLFLOW_TRACKING_URI: /data/mlruns
@@ -146,7 +146,7 @@ services:
       retries: 3
     restart: unless-stopped
 
-  # Lancé à la demande, puis s'arrête (ADR-0012). Lit les commandes de l'ERP.
+  # Lancé à la demande, puis s'arrête (ADR-0014). Lit les commandes de l'ERP.
   train:
     <<: *app
     command: ["python", "-m", "app", "train"]
@@ -159,7 +159,7 @@ services:
       # Télémétrie vers Traceway (ADR-0008 à ADR-0011) : traces, logs et métriques en OTLP.
       OTEL_EXPORTER_OTLP_ENDPOINT: http://traceway/api/otel
       OTEL_EXPORTER_OTLP_HEADERS: Authorization=Bearer%20${TRACEWAY_TOKEN:?TRACEWAY_TOKEN manquant}
-      # Adresse du MongoDB des analystes, avec un compte en lecture seule (ADR-0013).
+      # Adresse du MongoDB des analystes, avec un compte en lecture seule (ADR-0015).
       TRAINING_SOURCE_URL: ${TRAINING_SOURCE_URL:?TRAINING_SOURCE_URL manquant (MongoDB des analystes)}
       MODEL_PATH: /data/artifacts/express_delivery_model.joblib
       MLFLOW_TRACKING_URI: /data/mlruns
@@ -188,7 +188,7 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
-  # Flux temps réel (ADR-0015) : l'API publie chaque commande express dans la file
+  # Flux temps réel (ADR-0017) : l'API publie chaque commande express dans la file
   # commandes_express. Nom d'hôte fixe : RabbitMQ range ses données par nom de nœud, qui
   # changerait à chaque recréation du conteneur. Interface de gestion sur la machine seulement.
   rabbitmq:
@@ -211,7 +211,7 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
-  # Interface du logisticien (ADR-0015) : consomme commandes_express et affiche les
+  # Interface du logisticien (ADR-0017) : consomme commandes_express et affiche les
   # livraisons à préparer. Une commande quitte la file quand elle est marquée préparée.
   logisticien:
     <<: *app
@@ -277,7 +277,7 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
-  # --- Airflow (ADR-0014) ---
+  # --- Airflow (ADR-0016) ---
   airflow-postgres:
     image: postgres:17.11-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
     environment:

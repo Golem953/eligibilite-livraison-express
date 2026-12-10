@@ -8,11 +8,11 @@ Ce qui est en place :
 
 | Brique | Mise en œuvre | Décision |
 |---|---|---|
-| Données d'entraînement | MongoDB des analystes, alimenté par l'ERP, lu en lecture seule. En dev : données synthétiques en mémoire ou MongoDB simulé | [ADR-0001](ADR.md), [ADR-0006](ADR.md), [ADR-0013](ADR.md) |
-| Entraînement | `python -m app train` : le nouveau modèle (challenger) remplace le modèle en service (champion) seulement s'il fait mieux sur les mêmes commandes récentes. Runs suivis dans MLflow | [ADR-0002](ADR.md), [ADR-0012](ADR.md) |
-| Orchestration | Airflow : réentraînement chaque nuit, s'il est arrivé assez de nouvelles commandes labellisées | [ADR-0014](ADR.md) |
+| Données d'entraînement | MongoDB des analystes, alimenté par l'ERP, lu en lecture seule. En dev : données synthétiques en mémoire ou MongoDB simulé | [ADR-0001](ADR.md), [ADR-0006](ADR.md), [ADR-0015](ADR.md) |
+| Entraînement | `python -m app train` : le nouveau modèle (challenger) remplace le modèle en service (champion) seulement s'il fait mieux sur les mêmes commandes récentes. Runs suivis dans MLflow | [ADR-0002](ADR.md), [ADR-0014](ADR.md) |
+| Orchestration | Airflow : réentraînement chaque nuit, s'il est arrivé assez de nouvelles commandes labellisées | [ADR-0016](ADR.md) |
 | Service | API FastAPI protégée par clé d'API, canary du modèle à 90/10 (`CANARY_PERCENT`) | [ADR-0005](ADR.md), [ADR-0007](ADR.md) |
-| Temps réel | RabbitMQ : l'API publie chaque commande éligible à l'express dans la file `commandes_express` ; l'interface du logisticien (`http://127.0.0.1:8090`) la consomme et garde chaque commande jusqu'à ce qu'elle soit préparée | [ADR-0015](ADR.md) |
+| Temps réel | RabbitMQ : l'API publie chaque commande éligible à l'express dans la file `commandes_express` ; l'interface du logisticien (`http://127.0.0.1:8090`) la consomme et garde chaque commande jusqu'à ce qu'elle soit préparée | [ADR-0017](ADR.md) |
 | Observabilité | **Traceway**, tout-en-un : traces (OpenTelemetry), logs reliés aux traces, métriques, alertes et SLO. Performance du modèle dans MLflow (scores sur les données récentes, dérive des données) | [ADR-0008 à ADR-0011](ADR.md) |
 | Déploiement | Docker Compose, un fichier par environnement (dev, test, prod), image de prod minimale | [ADR-0003](ADR.md), [ADR-0004](ADR.md) |
 | CI/CD | GitHub Actions : Ruff, pytest (avec un vrai MongoDB), chargement du DAG Airflow, publication de l'image sur GitHub Container Registry | [CONTRIBUTING.md](CONTRIBUTING.md#cicd) |
@@ -25,8 +25,8 @@ Ce qui est en place :
 | [ADR.md](ADR.md) | Décisions d'architecture (stockage, MLflow, déploiement, sécurité, source des données, orchestration) |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Branches, commits, revue de code |
 | [SECURITY.md](SECURITY.md) | Signaler une vulnérabilité |
-| [BUDGET.md](BUDGET.md) | Estimation budgétaire : local, VPS, cloud managé, et temps d'exploitation |
-| [RGPD.md](RGPD.md) | Données personnelles : registre du traitement, minimisation, conservation, décision automatisée, AI Act |
+| [BUDGET.md](BUDGET.md) | Estimation budgétaire détaillée : mémoire par conteneur, local, VPS, cloud managé, temps d'exploitation (décision : ADR-0012) |
+| [RGPD.md](RGPD.md) | Données personnelles : registre du traitement, principes, décision automatisée, droits, AI Act (cartographie et architecture : ADR-0013) |
 
 ## Prérequis
 

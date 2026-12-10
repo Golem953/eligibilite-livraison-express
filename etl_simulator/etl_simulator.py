@@ -1,4 +1,4 @@
-"""ETL simulé (ADR-0013) : il joue un système externe, pas l'application.
+"""ETL simulé (ADR-0015) : il joue un système externe, pas l'application.
 
 L'ERP alimente le MongoDB des analystes avec ses commandes, mais sans leur label
 (`express_eligible`) : le résultat réel d'une livraison n'est connu qu'après coup.

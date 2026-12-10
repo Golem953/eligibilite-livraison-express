@@ -7,7 +7,7 @@
 # Sur une branche release/<version> ou hotfix/<version> (voir CONTRIBUTING.md).
 # L'image de l'application est construite avec l'étape `test` du Dockerfile, identique
 # à `prod`. La base est un MongoDB de test, configuré comme celui de la prod :
-# authentification activée et un compte par usage (ADR-0007, ADR-0013). L'ETL simulé
+# authentification activée et un compte par usage (ADR-0007, ADR-0015). L'ETL simulé
 # l'alimente à la place de l'ETL de l'ERP, au format de l'ERP.
 #
 # Modèle des variables : .env.test.example. Les mots de passe n'ont pas de valeur par
@@ -48,7 +48,7 @@ x-app: &app
     API_KEYS: ${API_KEYS:?API_KEYS manquant}
     # Compte en lecture seule : l'entraînement ne peut rien écrire dans MongoDB.
     TRAINING_SOURCE_URL: mongodb://training_reader:${MONGO_TRAINING_PASSWORD:?MONGO_TRAINING_PASSWORD manquant}@mongodb:27017/livraison_express
-    # Flux temps réel (ADR-0015). Mot de passe en lettres et chiffres : il est dans une URL.
+    # Flux temps réel (ADR-0017). Mot de passe en lettres et chiffres : il est dans une URL.
     RABBITMQ_URL: amqp://livraison:${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD manquant}@rabbitmq:5672/%2F
     MODEL_PATH: /data/artifacts/express_delivery_model.joblib
     MLFLOW_TRACKING_URI: /data/mlruns
@@ -86,7 +86,7 @@ services:
       retries: 3
     restart: unless-stopped
 
-  # Lancé à la demande, puis s'arrête (ADR-0012).
+  # Lancé à la demande, puis s'arrête (ADR-0014).
   train:
     <<: *app
     command: ["python", "-m", "app", "train"]
@@ -115,7 +115,7 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
-  # Flux temps réel (ADR-0015) : l'API publie chaque commande express dans la file
+  # Flux temps réel (ADR-0017) : l'API publie chaque commande express dans la file
   # commandes_express. Nom d'hôte fixe : RabbitMQ range ses données par nom de nœud, qui
   # changerait à chaque recréation du conteneur. Interface de gestion sur la machine seulement.
   rabbitmq:
@@ -138,7 +138,7 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
-  # Interface du logisticien (ADR-0015) : consomme commandes_express et affiche les
+  # Interface du logisticien (ADR-0017) : consomme commandes_express et affiche les
   # livraisons à préparer. Une commande quitte la file quand elle est marquée préparée.
   logisticien:
     <<: *app
@@ -150,7 +150,7 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # Base choisie par l'ADR-0013, configurée comme en prod. Aucun port publié :
+  # Base choisie par l'ADR-0015, configurée comme en prod. Aucun port publié :
   # seuls les services de ce compose y accèdent.
   mongodb:
     <<: *hardening

@@ -12,7 +12,7 @@ L'API expose `POST /predict` : elle reçoit une commande, renvoie une prédictio
 
 Au départ, le seul stockage de commandes est `InMemoryOrderRepository`, un dictionnaire Python rempli au démarrage de l'entraînement par le générateur synthétique. L'interface `OrderRepositoryInterface` (`domain/interface/`) déclare `save`, `get` et `get_training_data()`, et l'implémentation est choisie dans la racine de composition `core/core.py`.
 
-Les commandes réelles existent déjà ailleurs : l'ERP les envoie, avec leur label, dans le **MongoDB des analystes**. Ce MongoDB n'est pas une base de l'ERP : il en reçoit les données **dans un seul sens** (ERP → MongoDB), sans aucun lien retour (ADR-0013).
+Les commandes réelles existent déjà ailleurs : l'ERP les envoie, avec leur label, dans le **MongoDB des analystes**. Ce MongoDB n'est pas une base de l'ERP : il en reçoit les données **dans un seul sens** (ERP → MongoDB), sans aucun lien retour (ADR-0015).
 
 La question est donc : l'application a-t-elle besoin de **sa propre base** de commandes ? Deux besoins sont possibles :
 
@@ -35,11 +35,11 @@ La question est donc : l'application a-t-elle besoin de **sa propre base** de co
 Raisons :
 
 - **Les données existent déjà et sont alimentées en continu** : l'ERP écrit dans le MongoDB des analystes. Créer une autre base reviendrait à stocker les mêmes commandes deux fois.
-- **Le seul besoin retenu est l'entraînement** : on réentraîne avec les nouvelles données, on compare le nouveau modèle (challenger) au modèle en service (champion) sur les mêmes commandes récentes, et il ne devient champion que s'il fait mieux (ADR-0013, ADR-0014). Cette comparaison n'a besoin d'aucune trace des prédictions servies.
+- **Le seul besoin retenu est l'entraînement** : on réentraîne avec les nouvelles données, on compare le nouveau modèle (challenger) au modèle en service (champion) sur les mêmes commandes récentes, et il ne devient champion que s'il fait mieux (ADR-0015, ADR-0016). Cette comparaison n'a besoin d'aucune trace des prédictions servies.
 - **Aucun risque pour l'ERP** : le lien va dans un seul sens, de l'ERP vers MongoDB. Rien de ce que fait l'entraînement ne remonte vers l'ERP.
 - **L'accès est maîtrisé** : l'équipe obtient le compte administrateur de ce MongoDB par l'alternant qui le maintient, ou le reprend lors du transfert de compte à son départ. Elle crée ensuite un compte en lecture seule pour l'entraînement (ADR-0007).
 
-**Par environnement** (`TRAINING_SOURCE_URL`, ADR-0013) :
+**Par environnement** (`TRAINING_SOURCE_URL`, ADR-0015) :
 
 | Environnement | Source des commandes |
 |---|---|
@@ -51,11 +51,11 @@ Raisons :
 ### Conséquences
 
 - **L'API reste sans état** : une prédiction n'existe que dans la réponse et dans les logs. On ne peut ni auditer une prédiction passée, ni mesurer la qualité du modèle sur le trafic réel.
-- **La qualité d'un modèle se juge avant sa mise en service**, sur le jeu de test tiré de MongoDB (ADR-0014). Pendant un canary (ADR-0005), la comparaison du stable et du canary se fait sur les logs de l'API.
+- **La qualité d'un modèle se juge avant sa mise en service**, sur le jeu de test tiré de MongoDB (ADR-0016). Pendant un canary (ADR-0005), la comparaison du stable et du canary se fait sur les logs de l'API.
 - **Deux implémentations de `OrderRepositoryInterface`** : `InMemoryOrderRepository` (dev, tests) et `MongoOrderRepository` (test, prod), choisies par `TRAINING_SOURCE_URL` dans `core/core.py`. Le métier ne dépend pas du moteur.
-- **Validation à la lecture** : MongoDB n'impose aucun schéma. `MongoOrderRepository` convertit chaque document en `OrderEntity` et écarte, en le comptant, tout document incomplet ou mal typé (ADR-0013).
+- **Validation à la lecture** : MongoDB n'impose aucun schéma. `MongoOrderRepository` convertit chaque document en `OrderEntity` et écarte, en le comptant, tout document incomplet ou mal typé (ADR-0015).
 - **Dépendance au MongoDB des analystes** : s'il est indisponible, l'entraînement échoue et le modèle en service reste en place. L'API, elle, n'en dépend pas.
-- **Aucun serveur de base de données pour l'application.** Le seul PostgreSQL du système est la base interne d'Airflow (ADR-0014), qui ne contient aucune donnée de l'application.
+- **Aucun serveur de base de données pour l'application.** Le seul PostgreSQL du système est la base interne d'Airflow (ADR-0016), qui ne contient aucune donnée de l'application.
 
 ### Points restant ouverts
 
@@ -103,7 +103,7 @@ Le modèle servi est un fichier. MLflow conserve à côté l'historique de tous 
 | | Modèle servi (lu par l'API) | Historique des entraînements (MLflow) |
 |---|---|---|
 | Contenu | `express_delivery_model.joblib`, avec `metrics.json` et `features.json` | Un run par entraînement : paramètres, métriques (y compris celles du modèle en service, `champion_*`) et une copie du modèle |
-| Écrit par | `train`, via `FileModelRepository`, **seulement si le nouveau modèle est promu** (ADR-0014) | `train`, via `MlflowTracker`, à **chaque** entraînement |
+| Écrit par | `train`, via `FileModelRepository`, **seulement si le nouveau modèle est promu** (ADR-0016) | `train`, via `MlflowTracker`, à **chaque** entraînement |
 | Emplacement avec Docker (dev, test, prod) | `/data/artifacts/` sur le volume `app_data` (`MODEL_PATH`) | `/data/mlruns` sur le même volume (`MLFLOW_TRACKING_URI`, stockage fichiers) |
 | Emplacement sans Docker | `notebooks/artifacts/` | Dossier `mlruns/` du répertoire courant |
 
@@ -123,7 +123,7 @@ Raisons :
 - **Stockage fichiers de MLflow** : MLflow 3 le déprécie au profit d'une base. Il doit être autorisé explicitement (`MLFLOW_ALLOW_FILE_STORE=true` dans les composes).
 - **Version du modèle** : `model_version` vient encore de la configuration (`MODEL_VERSION`), pas du fichier. Deux modèles successifs peuvent donc porter la même version. Le lien fiable vers le modèle exact est le `run_id` MLflow, écrit dans les logs de `train` et dans son résultat JSON.
 - **Retour arrière manuel** : le fichier servi est écrasé à chaque promotion, mais chaque run MLflow garde une copie du modèle. Pour revenir en arrière, on recharge celle du run voulu (`mlflow.sklearn.load_model("runs:/<run_id>/model")`), on l'écrit à l'emplacement de `MODEL_PATH`, puis on redémarre l'API. Aucune commande ne l'automatise encore.
-- **Prise en compte d'un nouveau modèle** : l'API charge le modèle une seule fois, au démarrage. Un nouveau modèle est servi après `docker compose restart api`, que le DAG lance en prod (ADR-0014).
+- **Prise en compte d'un nouveau modèle** : l'API charge le modèle une seule fois, au démarrage. Un nouveau modèle est servi après `docker compose restart api`, que le DAG lance en prod (ADR-0016).
 - **Abandonné par rapport à la première version de cet ADR** : la base `mlflow` sur PostgreSQL, les utilisateurs `commandes_user` et `mlflow_user`, le serveur MLflow intermédiaire pour les fichiers des modèles, et les alias `champion` / `challenger`.
 
 ### Points restant ouverts
@@ -174,7 +174,7 @@ La plateforme doit :
 |---|---|---|---|---|
 | Dev (sur son poste, `feat/*`, `dev`) | `docker-compose.dev.yml` + `.env.dev` | Construite, étape `dev` (avec pytest et ruff) | En mémoire par défaut ; MongoDB et ETL simulés avec le profil `etl` | `mongodb`, `etl-simulator` (profil `etl`) |
 | Test (`release/*`, `hotfix/*`) | `docker-compose.test.yml` + `.env.test` | Construite, étape `test`, identique à `prod` | MongoDB de test avec authentification, alimenté par l'ETL simulé | `mongodb`, `etl-simulator` |
-| Prod (`main`) | `docker-compose.prod.yml` + `.env.prod` | Publiée sur GitHub Container Registry par la CD, choisie par `APP_VERSION` | MongoDB de l'ERP, externe, en lecture seule (ADR-0013) | Airflow et sa base, `docker-proxy` (ADR-0014) |
+| Prod (`main`) | `docker-compose.prod.yml` + `.env.prod` | Publiée sur GitHub Container Registry par la CD, choisie par `APP_VERSION` | MongoDB de l'ERP, externe, en lecture seule (ADR-0015) | Airflow et sa base, `docker-proxy` (ADR-0016) |
 
 - **Un fichier complet par environnement**, plutôt qu'un fichier unique avec des profils ou des surcharges : les environnements n'ont ni les mêmes services ni la même origine d'image. Chaque fichier se lit seul et montre exactement ce qui tourne.
 - **La même image de la validation à la prod** : l'étape `test` du `Dockerfile` est identique à `prod`. Ce qui a été validé sur une release est ce qui part en production.
@@ -183,7 +183,7 @@ La plateforme doit :
 
 ### Conséquences
 
-- **`Dockerfile` multi-étapes** (Python 3.13, comme `requires-python`) : `base` installe les dépendances d'exécution et le code ; `dev` y ajoute `requirements-dev.txt` et tout le dépôt ; `test` et `prod` retirent pip et tournent avec `appuser` (UID 1000). La commande par défaut est `serve`, et le service `train` lance `train` à la demande (ADR-0012).
+- **`Dockerfile` multi-étapes** (Python 3.13, comme `requires-python`) : `base` installe les dépendances d'exécution et le code ; `dev` y ajoute `requirements-dev.txt` et tout le dépôt ; `test` et `prod` retirent pip et tournent avec `appuser` (UID 1000). La commande par défaut est `serve`, et le service `train` lance `train` à la demande (ADR-0014).
 - **`.dockerignore`** : exclut `.env` et `.env.*`, `.git/`, `.venv/`, `notebooks/`, les modèles, les runs MLflow et l'ETL simulé.
 - **Réglages communs recopiés** dans les trois fichiers (durcissement, volume, healthcheck) : une modification commune se fait dans les trois. C'est le prix de fichiers lisibles seuls.
 - **Écoute réseau** : dans le conteneur, l'API écoute sur `0.0.0.0` (la CLI utilise `127.0.0.1` par défaut, ce qui la rendrait injoignable depuis l'hôte). Les ports ne sont publiés que sur `127.0.0.1` (ADR-0004).
@@ -304,7 +304,7 @@ Une seule variable, `CANARY_PERCENT` (de 0 à 100, `0` par défaut), fixe la par
 - **Affectation d'une commande** : le canary répond si `zlib.crc32(order_id.encode()) % 100 < CANARY_PERCENT`. Une même commande tombe donc toujours du même côté. On utilise `crc32` et non `hash()` de Python, car `hash()` change à chaque démarrage du processus.
 - **Par commande, pas encore par utilisateur** : l'API ne connaît pas ses clients tant que l'authentification n'est pas en place (ADR-0007). Ensuite, la même formule s'appliquera à l'identifiant du client (`sub` du jeton), pour qu'un client voie toujours la même version.
 - **Changer d'étape** : modifier `CANARY_PERCENT` dans `.env.<environnement>` (et dans le GitHub Environment correspondant, ADR-0003), puis recréer l'API (`docker compose -f docker-compose.<environnement>.yml --env-file .env.<environnement> up -d api`). Il ne faut ni nouvelle image ni réentraînement. `docker compose restart api` ne suffit pas, car il garde les anciennes variables.
-- **Avant le canary, la qualité** : un nouveau modèle ne devient canary que s'il a un meilleur score que le stable sur le même jeu de test, tiré des données de l'ERP (ADR-0013, ADR-0014).
+- **Avant le canary, la qualité** : un nouveau modèle ne devient canary que s'il a un meilleur score que le stable sur le même jeu de test, tiré des données de l'ERP (ADR-0015, ADR-0016).
 - **Pendant le canary, le comportement réel** : sur ses commandes, le canary ne doit avoir ni plus d'erreurs ni plus de latence que le stable, et sa part de commandes éligibles ne doit pas s'écarter anormalement. **Le passage à 100 % est une décision manuelle**, prise après lecture des mesures.
 - **L'image de l'API**, elle, est remplacée en mode recreate (on change `APP_VERSION`, puis on lance `up -d`). Retour arrière : remettre l'`APP_VERSION` précédente, toujours disponible sur GitHub Container Registry. Un canary entre deux images demandera un reverse proxy, au passage sur le VPS.
 
@@ -320,7 +320,7 @@ Raisons :
 - **Cycle d'un modèle** :
   - `train` écrit le modèle promu à `CANARY_MODEL_PATH`, au lieu d'écraser le stable, et l'essai commence à 0 % ;
   - après la généralisation, le canary est copié à `MODEL_PATH`, et `CANARY_PERCENT` revient à 0. Il devient le stable du prochain essai ;
-  - le DAG de l'ADR-0014 sera adapté à ce fonctionnement.
+  - le DAG de l'ADR-0016 sera adapté à ce fonctionnement.
 - **Chaque prédiction indique le modèle qui a répondu** : la réponse porte sa version (`model_version`), et un log par requête donne l'`order_id`, la version, la latence et l'erreur éventuelle. Comme l'API n'enregistre pas ses prédictions (ADR-0001), ce sont ces logs et le compteur `livraison.predictions` de Traceway, par version du modèle et par décision (ADR-0008), qui servent à comparer les deux modèles.
 - **`order_id` toujours présent** : il est facultatif dans `OrderEntity`, donc l'API en génère un (`uuid4`) s'il est absent, et le renvoie dans la réponse.
 - **La répartition est assemblée par la racine de composition** (`core/core.py`), qui charge les deux modèles. Le métier ne lit jamais la configuration lui-même.
@@ -328,7 +328,7 @@ Raisons :
 - **Deux modèles en mémoire** pendant un essai : la consommation mémoire de l'API double pendant cette période.
 - **État de l'implémentation** :
   - **fait** : la répartition dans l'API (`CanaryPredict`, assemblé par `build_prediction_service`), les variables `CANARY_*` et le log par prédiction. Si `CANARY_PERCENT` > 0 mais qu'il n'y a pas de modèle canary, tout va au stable ;
-  - **reste à faire** : `train` et le DAG écrivent encore le modèle promu à `MODEL_PATH` (ADR-0014). En attendant, on dépose un canary en lançant `train` avec `MODEL_PATH` pointant vers `CANARY_MODEL_PATH`, sans comparaison avec le stable.
+  - **reste à faire** : `train` et le DAG écrivent encore le modèle promu à `MODEL_PATH` (ADR-0016). En attendant, on dépose un canary en lançant `train` avec `MODEL_PATH` pointant vers `CANARY_MODEL_PATH`, sans comparaison avec le stable.
 - **Limites assumées** :
   - avec peu de trafic, 10 % donnent peu de commandes, et l'essai doit durer assez longtemps pour être significatif ;
   - chaque changement de `CANARY_PERCENT` recrée l'API, ce qui la coupe quelques secondes.
@@ -355,12 +355,12 @@ L'ADR-0001 conclut que l'application n'a pas de base propre : ses seules donnée
 
 Ce qu'on sait :
 
-- **le MongoDB des analystes existe et est alimenté** : l'ERP y envoie ses commandes et leur label, dans un seul sens (ADR-0013) ;
+- **le MongoDB des analystes existe et est alimenté** : l'ERP y envoie ses commandes et leur label, dans un seul sens (ADR-0015) ;
 - **l'équipe peut en devenir administratrice** : l'alternant qui le maintient lui donne l'accès, ou lui transfère son compte à son départ ;
-- **le besoin est une lecture simple** : toutes les commandes labellisées, triées par date pour le jeu de test (ADR-0013). Aucune jointure, aucune mise à jour, aucune écriture par l'application ;
+- **le besoin est une lecture simple** : toutes les commandes labellisées, triées par date pour le jeu de test (ADR-0015). Aucune jointure, aucune mise à jour, aucune écriture par l'application ;
 - **le volume est petit** : quelques milliers de commandes, sur une machine (ADR-0003, ADR-0004).
 
-Cet ADR ne concerne pas les bases internes des outils : Airflow impose une base SQL pour ses métadonnées (ADR-0014), et MLflow stocke ses runs en fichiers (ADR-0002).
+Cet ADR ne concerne pas les bases internes des outils : Airflow impose une base SQL pour ses métadonnées (ADR-0016), et MLflow stocke ses runs en fichiers (ADR-0002).
 
 ### Options considérées
 
@@ -378,18 +378,18 @@ Cet ADR ne concerne pas les bases internes des outils : Airflow impose une base 
 
 Raisons :
 
-- **La base existe et le système est en place** : l'ERP l'alimente, l'ETL tourne, et `MongoOrderRepository` la lit déjà (ADR-0013). Une base relationnelle demanderait de copier ces commandes et de maintenir cette copie.
+- **La base existe et le système est en place** : l'ERP l'alimente, l'ETL tourne, et `MongoOrderRepository` la lit déjà (ADR-0015). Une base relationnelle demanderait de copier ces commandes et de maintenir cette copie.
 - **Nos besoins n'utilisent pas les atouts du relationnel** : l'application ne fait que lire des commandes labellisées. Sans prédictions stockées (ADR-0001), il n'y a ni jointure ni mise à jour transactionnelle à garantir.
 - **Isolée de l'ERP** : le lien va de l'ERP vers MongoDB, jamais dans l'autre sens. Lire cette base ne peut rien casser côté ERP.
-- **L'absence de schéma est compensée à la lecture** : chaque document est validé et converti en `OrderEntity`. Un document incomplet est écarté et compté, jamais utilisé en silence (ADR-0013).
+- **L'absence de schéma est compensée à la lecture** : chaque document est validé et converti en `OrderEntity`. Un document incomplet est écarté et compté, jamais utilisé en silence (ADR-0015).
 - **Un serveur de moins à exploiter** : pas de PostgreSQL applicatif à sécuriser, sauvegarder et mettre à jour.
 
 ### Conséquences
 
-- **Un seul moteur pour les données de l'application : MongoDB.** PostgreSQL n'existe dans le système que comme base interne d'Airflow (ADR-0014).
+- **Un seul moteur pour les données de l'application : MongoDB.** PostgreSQL n'existe dans le système que comme base interne d'Airflow (ADR-0016).
 - **Comptes MongoDB** (ADR-0007) : le compte administrateur, détenu par l'équipe après le transfert, sert uniquement à l'administration ; `training_reader`, en lecture seule, sert à l'entraînement.
 - **Validation obligatoire à la lecture**, dans `MongoOrderRepository` uniquement.
-- **Sauvegardes** : vérifier celles des analystes, sinon un `mongodump` quotidien (ADR-0007, ADR-0013).
+- **Sauvegardes** : vérifier celles des analystes, sinon un `mongodump` quotidien (ADR-0007, ADR-0015).
 - **Model Registry de MLflow** : s'il remplace un jour le stockage fichiers (ADR-0002), il demandera une base SQL, car MLflow ne prend pas MongoDB.
 
 ### Points restant ouverts
@@ -490,7 +490,7 @@ Ces choix s'accompagnent des mesures suivantes sur les entrées et les sorties.
 
 - **Clé d'API (dev)** : obligatoire sur toutes les routes métier (`/predict` et les suivantes), via l'en-tête `X-API-Key`. Elle est comparée en temps constant (`secrets.compare_digest`) aux clés autorisées. Une clé absente ou inconnue donne une réponse 401 sans détail.
 - **Jeton OAuth2 (prod)** : obligatoire sur les mêmes routes, via l'en-tête `Authorization: Bearer <jeton>`. L'API vérifie la signature du jeton avec les clés publiques du fournisseur d'identité (JWKS), ainsi que l'émetteur (`iss`), l'audience (`aud`), l'expiration (`exp`) et le périmètre requis (par exemple `predict`). Jeton absent, invalide ou expiré : 401. Périmètre insuffisant : 403. Les clients sont des machines, donc le flux OAuth2 utilisé est `client_credentials`.
-- **Routes publiques** : `/health` et `/health/ready` restent sans authentification dans les deux modes, car Docker, le reverse proxy et la sonde de Traceway (ADR-0008) s'en servent pour vérifier l'état du service. L'interface du logisticien (ADR-0015) est un service à part, qui n'écoute que sur la machine.
+- **Routes publiques** : `/health` et `/health/ready` restent sans authentification dans les deux modes, car Docker, le reverse proxy et la sonde de Traceway (ADR-0008) s'en servent pour vérifier l'état du service. L'interface du logisticien (ADR-0017) est un service à part, qui n'écoute que sur la machine.
 - **HTTPS** : sur le VPS, le reverse proxy (Caddy ou Traefik, ADR-0003) porte le certificat (Let's Encrypt) et redirige HTTP vers HTTPS. Le port de l'API n'est plus publié directement : seul le proxy est joignable. En local, HTTP sur `127.0.0.1` reste acceptable.
 - **Validation stricte** :
   - un schéma Pydantic dédié à l'API, distinct de l'entité du domaine `OrderEntity`, qui reste une dataclass sans dépendance à FastAPI ;
@@ -613,7 +613,7 @@ Ce qu'il faut savoir sans lire un seul log :
 
 - l'API répond-elle, sans erreur et assez vite ?
 - les décisions du modèle restent-elles dans l'ordre de grandeur habituel ?
-- les commandes express partent-elles bien vers le logisticien (ADR-0015) ?
+- les commandes express partent-elles bien vers le logisticien (ADR-0017) ?
 
 La première version de ces ADR suivait le cours outil par outil : Prometheus (métriques), Jaeger (traces), Elasticsearch, Logstash et Kibana (logs). Cinq services, quatre interfaces, environ 2,5 Go de mémoire, et le lien entre un log et sa trace à faire soi-même (copier un `trace_id` de Jaeger vers Kibana).
 
@@ -641,7 +641,7 @@ La première version de ces ADR suivait le cours outil par outil : Prometheus (m
 | Trafic, taux d'erreur et latence (p50 à p99) de chaque route | Calculés par Traceway à partir des traces de FastAPI (ADR-0009) : aucune métrique à écrire | SLO et alertes « Endpoint Error Rate », « Endpoint P95 » |
 | Prédictions servies | Compteur `livraison.predictions`, par `model_version` et `decision` | Part de commandes éligibles par version (ADR-0011), comparaison pendant un canary (ADR-0005) |
 | Probabilités prédites | Histogramme `livraison.prediction.probability`, par `model_version` | Dérive des prédictions (ADR-0011) |
-| Publications RabbitMQ | Compteur `livraison.express.publications`, par `result` (`ok`, `error`) | Alerte si des commandes express ne partent plus (ADR-0015) |
+| Publications RabbitMQ | Compteur `livraison.express.publications`, par `result` (`ok`, `error`) | Alerte si des commandes express ne partent plus (ADR-0017) |
 | API prête à prédire | Sonde Traceway sur `/health/ready` | Alerte « Monitor Down » |
 
 **SLI et SLO de `/predict`** (cours 7 : peu nombreux, mesurables, qui touchent l'utilisateur) :
@@ -686,7 +686,7 @@ Raisons :
 
 ### Contexte
 
-Une commande express traverse plusieurs services : l'API la prédit, la publie dans RabbitMQ, puis l'interface du logisticien la reçoit et la marque préparée (ADR-0015). Chaque nuit, l'entraînement lit MongoDB, entraîne, évalue et enregistre le modèle (ADR-0014). Quand une de ces chaînes est lente ou échoue, les métriques le signalent, mais ne disent pas **où**.
+Une commande express traverse plusieurs services : l'API la prédit, la publie dans RabbitMQ, puis l'interface du logisticien la reçoit et la marque préparée (ADR-0017). Chaque nuit, l'entraînement lit MongoDB, entraîne, évalue et enregistre le modèle (ADR-0016). Quand une de ces chaînes est lente ou échoue, les métriques le signalent, mais ne disent pas **où**.
 
 Une trace (cours 7) suit une transaction de service en service : chaque étape est un *span*, avec son début, sa durée et son service. Le diagramme de Gantt qui en résulte montre le chemin d'exécution et le goulot d'étranglement.
 
@@ -722,7 +722,7 @@ Raisons :
 ### Conséquences
 
 - **Code** : `infrastructure/implementation/telemetry.py` configure traces, logs et métriques ; il ne fait rien sans `OTEL_EXPORTER_OTLP_ENDPOINT` (tests, dev par défaut).
-- **Conteneur d'entraînement** : le DAG le rattache au réseau du compose et lui passe le jeton Traceway en variable privée, jamais affichée (ADR-0014).
+- **Conteneur d'entraînement** : le DAG le rattache au réseau du compose et lui passe le jeton Traceway en variable privée, jamais affichée (ADR-0016).
 - **Ligne de résultat de `train`** : la télémétrie est envoyée avant, pour que la dernière ligne de sortie reste le JSON lu par le DAG.
 - **Données dans les traces** : `order_id` (pseudonymisé), version du modèle et décision, jamais les variables de la commande (RGPD.md).
 - **Tests** : la propagation est vérifiée de `/predict` jusqu'à `commande préparée` (`tests/test_observability.py`).
@@ -793,7 +793,7 @@ Un modèle moins bon ne fait planter aucun service : il produit simplement de ma
 2. **Les données changent-elles ?** Les commandes récentes ressemblent-elles encore à celles d'entraînement (dérive des données) ?
 3. **Ses décisions changent-elles ?** La part de commandes jugées éligibles et la répartition des probabilités en production (dérive des prédictions).
 
-La vérité terrain (le label `express_eligible`) n'arrive qu'après coup, par l'ETL, dans le MongoDB des analystes (ADR-0013).
+La vérité terrain (le label `express_eligible`) n'arrive qu'après coup, par l'ETL, dans le MongoDB des analystes (ADR-0015).
 
 ### Options considérées
 
@@ -809,7 +809,7 @@ La vérité terrain (le label `express_eligible`) n'arrive qu'après coup, par l
 
 | Question | Mesure | Où | Quand | Signal |
 |---|---|---|---|---|
-| Le modèle est-il bon ? | accuracy, precision, recall, f1, ROC AUC du nouveau modèle **et du modèle en service**, sur les commandes les plus récentes | Run MLflow (`champion_*` pour le modèle en service) | Chaque nuit (ADR-0014) | Le modèle en service n'est remplacé que par un meilleur (`PromotionPolicy`) ; ses scores nuit après nuit montrent s'il se dégrade |
+| Le modèle est-il bon ? | accuracy, precision, recall, f1, ROC AUC du nouveau modèle **et du modèle en service**, sur les commandes les plus récentes | Run MLflow (`champion_*` pour le modèle en service) | Chaque nuit (ADR-0016) | Le modèle en service n'est remplacé que par un meilleur (`PromotionPolicy`) ; ses scores nuit après nuit montrent s'il se dégrade |
 | Les données changent-elles ? | PSI de chaque variable entre les commandes d'entraînement et les plus récentes (`drift_psi_<variable>`, `drift_psi_max`) | Run MLflow | Chaque nuit | PSI > 0,25 : log `WARNING` « Dérive forte des données », visible dans Traceway |
 | Ses décisions changent-elles ? | `livraison.predictions` par version et décision ; histogramme `livraison.prediction.probability` | Traceway (ADR-0008) | En continu | Alerte « Metric Threshold » sur la part de décisions « oui » (hors de 20 à 90 % pendant une heure) ; pendant un canary (ADR-0005), comparaison des deux versions |
 
@@ -829,11 +829,181 @@ Raisons :
 
 - **Envoyer `drift_psi_max` à Traceway** comme métrique, pour alerter sur la dérive des données (aujourd'hui dans MLflow et dans les logs).
 - **Seuils** à ajuster au volume réel : avec peu de commandes récentes, le PSI est bruité.
-- **Réentraînement déclenché par la dérive**, en plus du déclenchement par volume (ADR-0014).
+- **Réentraînement déclenché par la dérive**, en plus du déclenchement par volume (ADR-0016).
 
 ---
 
-## ADR-0012 — Où et comment exécuter l'entraînement du modèle
+## ADR-0012 — Estimation des coûts
+
+**Status :** Accepté
+**Date :** 10/12/2026
+
+### Contexte
+
+Le cours 8 demande d'estimer ce que coûte la mise en production d'un projet d'IA, au-delà du seul serveur. Ses sources de dépenses : entraînement (CPU, GPU, mémoire), stockage (données et logs), exposition (hébergement, bande passante), infrastructure (serveurs, monitoring), certification (ISO 27001), annotation des données, sécurité (tests d'intrusion), et le temps humain.
+
+Il compare aussi les formules : hébergement local (on-premise), serveur dédié, VPS, et cloud, facturé à l'usage ou en capacité réservée.
+
+Ce que nous devons faire tourner, d'après les composes et le BUDGET.md : l'API, MLflow, RabbitMQ et l'interface du logisticien, Traceway, Airflow et sa base, et l'entraînement de nuit. Soit environ **6 Go de mémoire** au total. Le MongoDB des analystes existe déjà et ne nous coûte rien (ADR-0006).
+
+### Options considérées
+
+| Option | Coût mensuel estimé | Avantage | Inconvénient |
+|---|---|---|---|
+| A. Local, sur un poste de l'équipe (situation actuelle, ADR-0004) | 0 € | Gratuit, immédiat | Ni disponibilité, ni accès depuis Internet : pas une vraie production |
+| B. **VPS européen** (OVHcloud, Hetzner, Scaleway) : 4 vCPU, 8 Go, 80 Go | **≈ 14 €** | Prix fixe et prévisible, même Docker Compose qu'en local (ADR-0003), hébergement dans l'UE | Système, mises à jour et sauvegardes à notre charge |
+| C. Serveur dédié (machine physique entière) | ≈ 50 à 100 € | Performances et isolation garanties | Surdimensionné pour 6 Go ; plus cher |
+| D. Cloud public, services managés, facturés à l'usage (exemple AWS : Airflow managé, MongoDB Atlas, Fargate, S3) | ≈ 435 € | Rien à exploiter, mise à l'échelle | Coût 30 fois plus élevé, porté presque entièrement par Airflow managé (≈ 350 €) ; facture variable |
+| E. Cloud en capacité réservée (machine virtuelle réservée 1 ou 3 ans) | ≈ 40 à 80 € | Remise par rapport à l'usage | Engagement de durée ; même exploitation qu'un VPS, plus cher |
+
+### Décision
+
+**Option B : un VPS européen de 4 vCPU, 8 Go et 80 Go, pour environ 14 € par mois, soit environ 170 € par an.** On reste en local tant que l'API n'a pas besoin d'être joignable depuis Internet (ADR-0004).
+
+Estimation par source de dépense, selon les catégories du cours :
+
+| Source de dépense | Notre poste | Coût mensuel | Remarque |
+|---|---|---|---|
+| **Entraînement** | CPU du VPS, environ 10 secondes par nuit (régression logistique) | 0 € | Ni GPU ni machine dédiée : inclus dans le VPS |
+| **Stockage des données** | Commandes dans le MongoDB des analystes ; modèle et runs MLflow dans le volume `app_data` (quelques Mo) | 0 € | La base appartient aux analystes ; le reste tient sur le disque du VPS |
+| **Stockage des logs** | Traceway, 15 jours de traces, logs et métriques (ADR-0008) | 0 € | ≈ 2 Ko de télémétrie par prédiction : 10 000 prédictions par jour font ≈ 300 Mo sur 15 jours, sur le disque du VPS |
+| **Exposition** | VPS (trafic illimité chez la plupart des hébergeurs), nom de domaine, certificat HTTPS (Let's Encrypt) | ≈ 11 € | VPS ≈ 10 €, domaine ≈ 1 € |
+| **Infrastructure et monitoring** | Traceway auto-hébergé (licence MIT) | 0 € | Un service managé (Datadog, Grafana Cloud) coûterait de 15 à 50 € par mois et plus, selon le volume |
+| **Sauvegardes** | Sauvegardes du VPS et copie hors du VPS (ADR-0007) | ≈ 3 € | |
+| **Certification** | Hébergeur certifié ISO 27001 | 0 € | Compris dans le prix de l'hébergeur ; aucune certification propre exigée (pas de données de santé, ADR-0013) |
+| **Annotation des données** | Le label arrive de l'ERP, après la livraison (ADR-0015) | 0 € | Aucun étiquetage manuel ; simulé en dev par le labelliseur |
+| **Sécurité** | Mises à jour et versions figées (ADR-0007) | 0 € | Un test d'intrusion ponctuel avant l'exposition sur Internet : plusieurs milliers d'euros, à budgéter le moment venu |
+| **CI/CD et registre** | GitHub Actions et GitHub Container Registry, dépôt public | 0 € | Dépôt privé : 2 000 minutes gratuites par mois, assez pour environ 400 exécutions de la CI |
+| **Temps humain** | Mises à jour, suivi des alertes et des réentraînements, tests de restauration | ≈ 2 à 3 h | Poste le plus coûteux en réalité |
+| **Total** | | **≈ 14 € par mois** | Hors temps humain et hors test d'intrusion |
+
+Raisons :
+
+- **Le modèle ne demande aucun matériel particulier** : une régression logistique s'entraîne en quelques secondes sur CPU. Les coûts de GPU, souvent le premier poste d'un projet d'IA, sont nuls ici.
+- **La charge tient sur une machine** : le cloud managé ne se justifie que par la mise à l'échelle, dont nous n'avons pas besoin (ADR-0003).
+- **Le choix des outils a réduit la facture** : Traceway regroupe trois outils d'observabilité dans environ 1,5 Go (ADR-0008). Avec Prometheus, Jaeger et ELK séparés, il fallait un VPS de 16 Go, soit environ 26 € par mois.
+- **Un prix fixe** : pas de facture surprise liée au volume de logs ou de requêtes, contrairement à la facturation à l'usage.
+
+### Conséquences
+
+- **Détail par conteneur et calcul des coûts** : [BUDGET.md](BUDGET.md). Les prix sont des ordres de grandeur, à revalider au moment de commander.
+- **Le temps humain est le vrai coût** : 2 à 3 heures par mois d'exploitation, à prévoir dans le planning de l'équipe.
+- **Seuils de bascule** : passer au serveur dédié ou au cloud si la charge dépasse une machine, ou si l'équipe ne peut plus assurer l'exploitation.
+
+### Points restant ouverts
+
+- **Test d'intrusion** à budgéter avant l'exposition sur Internet.
+- **Revalider les prix** chez l'hébergeur retenu, et vérifier sa certification ISO 27001 et la catégorie (Tier) de son centre de données (ADR-0013).
+- **Suivre la croissance du stockage** de Traceway et des runs MLflow, et ajuster la rétention si le disque se remplit.
+
+---
+
+## ADR-0013 — Identification des données personnelles et prise en compte dans l'architecture
+
+**Status :** Accepté
+**Date :** 10/12/2026
+
+### Contexte
+
+Le cours 8 demande de **cartographier les données** et de les classer : personnelles, de santé, confidentielles ou publiques. La nature d'une donnée fixe les contraintes d'hébergement et d'accès :
+
+- **personnelles** : hébergement sécurisé, au mieux certifié ISO 27001 ; anonymisation dès que possible ; chacun ne voit que ses données ;
+- **de santé** : hébergeur certifié HDS ;
+- **confidentielles** : accès très restreints ;
+- **publiques** : aucune contrainte.
+
+Il rappelle aussi les rôles : le **responsable du traitement** définit la finalité et les moyens, le **sous-traitant** exécute ce qui est convenu, le **DPO** alerte, conseille et documente, et l'**équipe data** (nous) construit, sécurise, trace et conserve.
+
+Le RGPD considère comme personnelle toute donnée qui permet d'identifier une personne, directement (nom, adresse, e-mail, téléphone) ou indirectement, par recoupement.
+
+### Cartographie des données
+
+| Donnée | Où elle se trouve | Classement | Pourquoi |
+|---|---|---|---|
+| Nom, adresse, e-mail, téléphone, paiement du client | ERP seulement | **Personnelle (directe)** | N'entre jamais dans l'application : aucune des 12 variables du modèle n'en dépend |
+| `order_id` | API, MongoDB des analystes, RabbitMQ, logs et traces | **Personnelle (pseudonymisée)** | L'entreprise peut relier cet identifiant à un client grâce à l'ERP |
+| Variables de la commande : heure, jour, distance, montant, poids, stock, préparation, capacité, météo | API, MongoDB des analystes | **Personnelle (pseudonymisée)** quand elle est rattachée à un `order_id` | Sans identifiant, ces variables ne désignent personne |
+| `delivery_zone`, `customer_type` | Idem | **Personnelle (pseudonymisée)** | Volontairement grossières : une zone (centre, banlieue…), pas une adresse |
+| Label `express_eligible`, prédiction, probabilité | MongoDB des analystes ; réponse de l'API ; RabbitMQ | **Personnelle (pseudonymisée)** | Rattachés à une commande |
+| Modèle `.joblib`, métriques et dérive dans MLflow | Volume `app_data` | **Interne, non personnelle** | Coefficients et statistiques agrégées, aucune commande |
+| Clés d'API, mots de passe MongoDB et RabbitMQ, jeton Traceway | Secrets GitHub, fichiers `.env` | **Confidentielle** | Donnent accès aux données et aux services (ADR-0007) |
+| Données de santé | Aucune | — | Hébergement HDS non requis |
+| Données publiques | Le code source seulement | **Publique** | Le dépôt GitHub ne contient aucune donnée (`.dockerignore`, `.gitignore`) |
+
+### Options considérées
+
+| Option | Avantage | Inconvénient |
+|---|---|---|
+| A. Recevoir des données personnelles directes (adresse précise, pour affiner la distance) | Modèle potentiellement plus précis | Données personnelles directes à protéger partout (API, logs, traces, RabbitMQ) ; pour un gain non démontré |
+| B. **Pseudonymisation et minimisation** : seules les variables utiles et l'`order_id` circulent ; les données directes restent dans l'ERP | Aucune donnée directe dans l'application ; le lien avec la commande réelle reste possible pour l'entreprise | Les données restent personnelles au sens du RGPD (pseudonymisées) : registre, rétention et sécurité restent dus |
+| C. Anonymisation complète (supprimer l'`order_id`) | Plus aucune donnée personnelle | Impossible de relier une prédiction à son label, ni de dire au logisticien quelle commande préparer |
+
+### Décision
+
+**Option B : l'application ne traite que des données pseudonymisées et minimisées. Les données personnelles directes restent dans l'ERP.** L'architecture en tient compte à chaque étape :
+
+| Mesure (cours 8) | Mise en œuvre |
+|---|---|
+| **Minimisation à l'entrée** | `OrderRequest` refuse tout champ inconnu (`extra="forbid"`, ADR-0007) : un nom ou une adresse envoyés par erreur sont rejetés (422), jamais enregistrés ni journalisés |
+| **Anonymisation avant traitement** | L'entraînement ne voit que les 12 variables du modèle (`orders_to_dataframe` ne lit que `FEATURE_COLUMNS`) : l'`order_id` n'est jamais une variable du modèle. La lecture du MongoDB des analystes ne garde que les champs de `OrderEntity` et laisse tomber les autres champs de l'ERP (ADR-0015) |
+| **Masquage** | Le logisticien ne reçoit que ce qu'il lui faut pour préparer la livraison : identifiant, zone, distance, poids, probabilité. Ni le montant, ni le type de client (ADR-0017). Les erreurs de l'API ne recopient jamais les valeurs reçues (ADR-0007) |
+| **Segmentation des données** | Le MongoDB des analystes est séparé de la base de production de l'ERP, alimenté dans un seul sens (ADR-0015). L'API ne stocke aucune commande (ADR-0001) |
+| **Segmentation des utilisateurs et moindre privilège** | Matrice d'accès ci-dessous : chaque rôle ne voit que ce dont il a besoin |
+| **Rétention** | Durée limitée pour chaque stockage (tableau ci-dessous) |
+| **Hébergement** | VPS dans l'Union européenne, chez un hébergeur certifié ISO 27001, dans un centre de données Tier 3 au moins (disponibilité ≈ 99,98 %) ; contrat de sous-traitance avec SLA, redondance et localisation (article 28) |
+
+**Matrice d'accès** (segmentation par rôle et moindre privilège) :
+
+| Rôle | Accède à | N'accède pas à | Comment |
+|---|---|---|---|
+| Client de l'API (une machine) | Ses propres prédictions | Tout le reste | Clé d'API par client (ADR-0007) |
+| Logisticien | Les commandes express à préparer : identifiant, zone, distance, poids | Montant, type de client, historique | Interface sur la machine seulement (ADR-0017) |
+| Entraînement | Commandes labellisées, en lecture | Écriture dans MongoDB | Compte `training_reader` en lecture seule (ADR-0007) |
+| ETL de l'ERP | Écriture des commandes | Le reste du système | Compte d'écriture dédié |
+| Équipe data | Traceway, MLflow, Airflow | Les données personnelles directes (dans l'ERP) | Tunnel SSH ; rôles Traceway `owner`, `admin`, `user`, `readonly` |
+
+**Rétention par stockage :**
+
+| Stockage | Durée |
+|---|---|
+| Commandes et labels (MongoDB des analystes) | Fixée par les analystes, responsables de cette base |
+| Commande express dans RabbitMQ | Jusqu'à ce que le logisticien l'ait préparée |
+| Traces, logs et métriques (Traceway) | 15 jours (`DUCKDB_RETENTION_DAYS`) |
+| Logs Docker | 5 fichiers de 10 Mo par conteneur |
+| Modèles et runs MLflow | Sans limite : aucune donnée personnelle |
+
+**Les rôles du RGPD :**
+
+| Rôle | Qui |
+|---|---|
+| Responsable du traitement | L'entreprise qui vend et livre : elle fixe la finalité (décider de l'express, prévenir le logisticien) |
+| Sous-traitant | L'hébergeur du VPS ; GitHub n'héberge que le code et les images, jamais de données |
+| DPO | Le délégué à la protection des données de l'entreprise : son adresse figure dans la politique de confidentialité du site de vente |
+| Équipe data | Nous : construit, sécurise (ADR-0007), trace (ADR-0008 à 0011) et conserve selon les durées ci-dessus |
+
+Raisons :
+
+- **Le modèle n'a pas besoin de savoir qui est le client** : les 12 variables suffisent. Ne pas faire entrer de données directes est la protection la plus sûre.
+- **L'`order_id` est le minimum nécessaire** : sans lui, ni le logisticien ni l'audit d'une prédiction ne sont possibles.
+- **Une donnée qui n'est pas stockée ne peut pas fuir** : l'API ne stocke rien, RabbitMQ oublie une commande une fois préparée, Traceway au bout de 15 jours.
+
+### Conséquences
+
+- **Le RGPD s'applique quand même** : des données pseudonymisées restent personnelles. Registre du traitement, base légale, droits des personnes, décision automatisée (article 22) et AI Act sont traités dans [RGPD.md](RGPD.md).
+- **Droit à l'effacement** : une commande effacée de l'ERP et du MongoDB des analystes sort du prochain entraînement, au plus une nuit plus tard (ADR-0016) ; ses traces dans Traceway disparaissent après 15 jours.
+- **Aucune certification propre** n'est nécessaire (pas de données de santé), mais l'hébergeur doit être certifié ISO 27001.
+- **Fin de support** (cours 8) : les versions de Python, des dépendances et des images sont figées (ADR-0003) ; leur mise à jour suit les fins de support annoncées.
+
+### Points restant ouverts
+
+- **Contrat de sous-traitance** (article 28) avec l'hébergeur retenu, et vérification de sa certification et du Tier de son centre de données.
+- **Politique de confidentialité** du site de vente : mentionner ce traitement et l'adresse du DPO.
+- **Accès par client** : avec OAuth2 (ADR-0007), filtrer par l'identité du client (contrôle d'accès par attribut), pour qu'un client ne voie que ses propres commandes.
+- **Mises à jour automatiques des dépendances** (GitHub Dependabot), pour suivre les correctifs de sécurité et les fins de support.
+
+---
+
+## ADR-0014 — Où et comment exécuter l'entraînement du modèle
 
 **Status :** Accepté
 **Date :** 26/10/2026
@@ -884,7 +1054,7 @@ L'entraînement doit :
 
 ---
 
-## ADR-0013 — Quelle base de l'ERP utiliser comme source des données d'entraînement
+## ADR-0015 — Quelle base de l'ERP utiliser comme source des données d'entraînement
 
 **Status :** Accepté
 **Date :** 29/10/2026
@@ -949,7 +1119,7 @@ Ce MongoDB est celui des analystes : ce n'est pas une base de l'ERP, il en reço
 1. l'ETL de l'ERP ajoute les nouvelles commandes labellisées dans MongoDB ;
 2. `train` lit toutes les commandes labellisées et entraîne un nouveau modèle ;
 3. le nouveau modèle et le modèle en service (`champion`) sont évalués **sur le même jeu de test** : les commandes les plus récentes, qui n'ont servi à entraîner aucun des deux ;
-4. si le nouveau modèle a un meilleur score, il remplace le modèle en service (ADR-0014). Sinon, le modèle en service est conservé, et le prochain entraînement se fera avec les nouvelles données de l'ETL.
+4. si le nouveau modèle a un meilleur score, il remplace le modèle en service (ADR-0016). Sinon, le modèle en service est conservé, et le prochain entraînement se fera avec les nouvelles données de l'ETL.
 
 Comparer deux scores mesurés sur des jeux de test différents ne prouve rien : les nouvelles données peuvent simplement être plus faciles ou plus difficiles à prédire. D'où l'étape 3.
 
@@ -974,7 +1144,7 @@ Comparer deux scores mesurés sur des jeux de test différents ne prouve rien : 
 - **Choix par configuration** : la variable `TRAINING_SOURCE_URL` (`memory://` ou `mongodb://hôte:27017/livraison_express`) choisit l'implémentation dans la racine de composition `core/core.py` (`build_order_repository`). En dev, la source reste en mémoire.
 - **Validation à la lecture** : MongoDB n'impose aucun schéma. Chaque document est converti en `OrderEntity` : un champ absent, `null` ou de mauvais type écarte le document, compté dans les logs, jamais utilisé en silence. Les documents sans label (`express_eligible`) ne servent pas à l'entraînement.
 - **Conversion des dates** : `order_date` est lu en `datetime` et ramené à une date pour choisir les commandes les plus récentes du jeu de test.
-- **Comparaison et promotion** (implémentées, voir ADR-0014) : `train` évalue le modèle en service sur le jeu de test du nouveau modèle, et ne remplace le modèle que si le nouveau est meilleur (`PromotionPolicy`). Pour les commandes de l'ERP, le jeu de test est fait des 20 % de commandes arrivées en dernier (`ChronologicalTrainTestSplitter`) : elles sont toujours plus récentes que celles qui ont entraîné le modèle en service.
+- **Comparaison et promotion** (implémentées, voir ADR-0016) : `train` évalue le modèle en service sur le jeu de test du nouveau modèle, et ne remplace le modèle que si le nouveau est meilleur (`PromotionPolicy`). Pour les commandes de l'ERP, le jeu de test est fait des 20 % de commandes arrivées en dernier (`ChronologicalTrainTestSplitter`) : elles sont toujours plus récentes que celles qui ont entraîné le modèle en service.
 - **Sécurité, dans la continuité de l'ADR-0007** :
   - un compte MongoDB en lecture seule sur `livraison_express.orders` pour l'entraînement (rôle `read`), créé par l'équipe avec le compte administrateur transmis par l'alternant ;
   - l'authentification MongoDB activée en CI et en prod ;
@@ -995,21 +1165,21 @@ Comparer deux scores mesurés sur des jeux de test différents ne prouve rien : 
 
 ---
 
-## ADR-0014 — Comment orchestrer le réentraînement du modèle
+## ADR-0016 — Comment orchestrer le réentraînement du modèle
 
 **Status :** Accepté
 **Date :** 29/10/2026
 
 ### Contexte
 
-L'ETL de l'ERP ajoute en continu des commandes labellisées dans MongoDB (ADR-0013). Le modèle doit être réentraîné quand assez de nouvelles commandes sont arrivées, avec l'image de prod, puis remplacer le modèle en service seulement s'il est meilleur sur le même jeu de test.
+L'ETL de l'ERP ajoute en continu des commandes labellisées dans MongoDB (ADR-0015). Le modèle doit être réentraîné quand assez de nouvelles commandes sont arrivées, avec l'image de prod, puis remplacer le modèle en service seulement s'il est meilleur sur le même jeu de test.
 
 Aujourd'hui, `train` se lance à la main (`docker compose run --rm train`). Il ne se compare à rien et écrase le modèle en service. L'API ne charge le modèle qu'au démarrage : un nouveau modèle n'est servi qu'après un redémarrage.
 
 Contraintes :
 
 - **une seule machine**, sans orchestrateur de conteneurs (ADR-0003) ;
-- l'entraînement doit tourner **dans l'image de l'application**, pas dans l'orchestrateur : mêmes dépendances, même code qu'en prod (ADR-0012) ;
+- l'entraînement doit tourner **dans l'image de l'application**, pas dans l'orchestrateur : mêmes dépendances, même code qu'en prod (ADR-0014) ;
 - les échecs doivent être visibles et relancés, et chaque exécution doit laisser une trace.
 
 ### Options considérées
@@ -1063,7 +1233,7 @@ Raisons :
 
 ---
 
-## ADR-0015 — Comment notifier un logisticien en temps réel
+## ADR-0017 — Comment notifier un logisticien en temps réel
 
 **Status :** Accepté
 **Date :** 05/12/2026

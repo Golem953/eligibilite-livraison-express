@@ -120,7 +120,7 @@ def _serve(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def _logistician(args: argparse.Namespace, settings: Settings) -> int:
-    """Consomme la file des commandes express et sert la page du logisticien (ADR-0015)."""
+    """Consomme la file des commandes express et sert la page du logisticien (ADR-0017)."""
     import uvicorn
 
     from .logistician.app import create_logistician_app
@@ -143,7 +143,7 @@ def _train(settings: Settings) -> int:
     result = build_training_service(settings).run()
     logger.info("Entraînement terminé avec succès en %.2f s", time.perf_counter() - started_at)
     # Dernière ligne de la sortie, en JSON : l'orchestrateur la lit pour savoir si le
-    # modèle a changé et s'il faut redémarrer l'API (ADR-0014). La télémétrie part avant,
+    # modèle a changé et s'il faut redémarrer l'API (ADR-0016). La télémétrie part avant,
     # pour qu'aucun log de son envoi ne s'écrive après elle.
     shutdown_telemetry()
     print(json.dumps(asdict(result)), flush=True)

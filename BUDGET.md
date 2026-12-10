@@ -1,6 +1,6 @@
 # Estimation budgétaire
 
-Coût d'exploitation de `livraison-express-lite`, pour les trois hébergements étudiés dans l'[ADR-0004](ADR.md). Les prix sont des ordres de grandeur hors taxes relevés en 2025, à revalider au moment de commander : ils changent souvent.
+Coût d'exploitation de `livraison-express-lite`, pour les trois hébergements étudiés dans l'[ADR-0004](ADR.md). La décision et les autres sources de dépenses du cours (entraînement, stockage des logs, annotation, certification, sécurité) sont dans l'[ADR-0012](ADR.md). Les prix sont des ordres de grandeur hors taxes relevés en 2025, à revalider au moment de commander : ils changent souvent.
 
 ## 1. Ce qu'il faut faire tourner
 
@@ -10,7 +10,7 @@ Mémoire estimée de chaque conteneur de `docker-compose.prod.yml`, en fonctionn
 |---|---|---|
 | `api` | 0,3 Go | modèle scikit-learn chargé en mémoire ; × 2 pendant un canary (ADR-0005) |
 | `mlflow` | 0,3 Go | interface seulement |
-| `rabbitmq`, `logisticien` | 0,3 Go | flux des commandes express (ADR-0015) |
+| `rabbitmq`, `logisticien` | 0,3 Go | flux des commandes express (ADR-0017) |
 | `traceway` | ≈ 1,5 Go | traces, logs et métriques (ADR-0008) ; mémoire de DuckDB plafonnée à 1 Go |
 | Airflow : `airflow-apiserver`, `airflow-scheduler`, `airflow-dag-processor` | 2 à 2,5 Go | le plus gros poste |
 | `airflow-postgres`, `docker-proxy` | 0,2 Go | |
