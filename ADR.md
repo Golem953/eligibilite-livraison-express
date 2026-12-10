@@ -1063,7 +1063,7 @@ Les trois questions ouvertes à l'origine sont tranchées par l'ADR-0016 : décl
 
 ### Contexte
 
-L'entraînement utilise aujourd'hui des commandes synthétiques générées en mémoire (ADR-0001). Pour s'entraîner sur des commandes réelles, il doit lire celles de l'ERP de l'entreprise, qui les écrit dans deux bases. Faute de serveur, cet ERP est simulé par le dossier `erp_prod_test`, **hors de ce dépôt** : il tourne dans ses propres conteneurs, comme s'il était sur une autre machine, et l'application le joint par le réseau.
+L'entraînement utilise aujourd'hui des commandes synthétiques générées en mémoire (ADR-0001). Pour s'entraîner sur des commandes réelles, il doit lire celles de l'ERP de l'entreprise, qui les écrit dans deux bases. Faute de serveur, cet ERP est simulé par le dossier `erp_prod_test` du dépôt, séparé de l'application : il tourne dans ses propres conteneurs, comme s'il était sur une autre machine, et l'application le joint par le réseau.
 
 **L'entraînement ne se fait qu'avec les données de l'ERP.** Un ETL met à jour les bases de l'ERP avec les commandes et leur label (la livraison express était-elle possible ?). Les commandes reçues par notre API ne servent pas à l'entraînement.
 
@@ -1135,7 +1135,7 @@ Comparer deux scores mesurés sur des jeux de test différents ne prouve rien : 
 | Prod | MongoDB des analystes, compte en lecture seule | L'ETL de l'ERP |
 
 - **Le MongoDB et l'ETL de dev** sont deux services du profil `etl` de `docker-compose.dev.yml` (`docker compose -f docker-compose.dev.yml --env-file .env.dev --profile etl up -d --build`). Ils n'existent pas en prod.
-- **L'ETL simulé n'utilise pas l'ERP simulé** : `erp_prod_test` joue l'ERP de prod, hors du dépôt, et l'application n'en dépend pas. En prod, `train` joint son MongoDB par son adresse réseau (`TRAINING_SOURCE_URL`), sans réseau Docker partagé : remplacer l'ERP simulé par un vrai serveur ne demande que de changer cette URL. L'ETL simulé écrit directement ce que le vrai ETL chargerait : des commandes au format de l'ERP (`clear`, `suburb`, `business`…), avec un label calculé par une règle métier simulée.
+- **L'ETL simulé n'utilise pas l'ERP simulé** : `erp_prod_test` joue l'ERP de prod, dans son propre Compose, et l'application n'en dépend pas. En prod, `train` joint son MongoDB par son adresse réseau (`TRAINING_SOURCE_URL`), sans réseau Docker partagé : remplacer l'ERP simulé par un vrai serveur ne demande que de changer cette URL. L'ETL simulé écrit directement ce que le vrai ETL chargerait : des commandes au format de l'ERP (`clear`, `suburb`, `business`…), avec un label calculé par une règle métier simulée.
 - **Le générateur `memory://` n'a pas les mêmes valeurs que l'ERP** (`normal`, `banlieue`, `premium`…) : un modèle entraîné en `memory://` ne dit rien de son comportement sur les données de l'ERP. Pour tester comme en prod, on passe par le MongoDB de dev.
 
 ### Conséquences

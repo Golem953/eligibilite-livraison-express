@@ -20,8 +20,9 @@ artifacts/
 mlruns/
 mlflow.db
 
-# ETL simulé : il ne fait pas partie de l'application
+# ETL et ERP simulés : ils ne font pas partie de l'application
 etl_simulator/
+erp_prod_test/
 
 # Éditeurs
 .idea/

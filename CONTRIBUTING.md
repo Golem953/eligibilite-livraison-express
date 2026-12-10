@@ -197,7 +197,7 @@ L'ETL simulé alimente le MongoDB de test au format de l'ERP. L'entraînement le
 
 ### Pour la production
 
-Sur `main`, après la fusion et le tag, avec un fichier `.env.prod` copié depuis `.env.prod.example` et ses secrets remplis. L'application n'est pas construite : `APP_VERSION` choisit l'image publiée par la CD (`--build` ne construit que l'image d'Airflow).
+Sur `main`, après la fusion et le tag, avec un fichier `.env.prod` copié depuis `.env.prod.example`. Copié tel quel, il fonctionne sur un poste ; sur un vrai serveur, ses secrets d'exemple sont à remplacer. L'application n'est pas construite : `APP_VERSION` choisit l'image publiée par la CD (`--build` ne construit que l'image d'Airflow).
 
 ```powershell
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
@@ -207,11 +207,10 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod restart api
 
 Le MongoDB des analystes est un service externe, sur une autre machine, alimenté par l'ERP dans un seul sens : `train` le joint par l'adresse de `TRAINING_SOURCE_URL`, sans réseau Docker partagé. L'API ne s'y connecte jamais.
 
-Faute de serveur, l'ERP et ce MongoDB sont simulés par le dossier `erp_prod_test`, **hors de ce dépôt**, à côté du projet. Il se lance dans ses propres conteneurs et publie MongoDB sur un port de sa machine. Le port 27117 évite un éventuel MongoDB déjà installé sur le poste (service Windows sur 27017) :
+Faute de serveur, l'ERP et ce MongoDB sont simulés par le dossier `erp_prod_test`, séparé de l'application. Il se lance dans ses propres conteneurs et publie MongoDB sur le port 27117 de sa machine, qui évite un éventuel MongoDB déjà installé sur le poste (service Windows sur 27017). Son PostgreSQL publie le port 15433 plutôt que 5432, souvent déjà pris par un PostgreSQL du poste (`POSTGRES_PORT` pour en changer) :
 
 ```powershell
-cd ..\erp_prod_test
-$env:MONGO_PORT = "27117"; docker compose -f docker-compose.erp.yml up -d --build
+docker compose -f erp_prod_test/docker-compose.erp.yml up -d --build
 ```
 
 Sur le même poste, `TRAINING_SOURCE_URL=mongodb://host.docker.internal:27117/livraison_express`. Sur un autre poste, remplacer `host.docker.internal` par l'adresse IP de la machine de l'ERP.
@@ -239,7 +238,7 @@ Le DAG `retrain_express_model` (`airflow/dags/`) tourne chaque nuit à 2 h. Il n
 
 ### Règles pour les fichiers `.env.<environnement>`
 
-- Créez `.env.test` ou `.env.prod` en copiant le modèle `.env.*.example`, qui documente chaque clé, et remplissez-le avec les valeurs des GitHub Environments du dépôt (voir README, « Variables d'environnement Docker »). Une nouvelle clé s'ajoute à la fois au modèle et à l'Environment GitHub : en secret si elle est sensible, en variable sinon.
+- Créez `.env.test` ou `.env.prod` en copiant le modèle `.env.*.example`, qui documente chaque clé, et remplissez-le avec les valeurs des GitHub Environments du dépôt (`.env.prod.example` fonctionne tel quel sur un poste, avec des secrets d'exemple) (voir README, « Variables d'environnement Docker »). Une nouvelle clé s'ajoute à la fois au modèle et à l'Environment GitHub : en secret si elle est sensible, en variable sinon.
 - Ne laissez aucune clé vide : l'application refuse une valeur vide pour un nombre.
 - Ces fichiers sont lus par Compose, pas par l'application. Ne mettez pas `APP_ENV` dans le fichier `.env` lu par l'application : elle refuse les clés qu'elle ne connaît pas.
 - Les fichiers `.env.*` sont exclus de git (sauf `.env.example` et les modèles `.env.*.example`), car ceux de test et de prod contiennent des secrets.
