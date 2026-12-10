@@ -198,24 +198,6 @@ def test_unexpected_error_hides_internal_details(settings_with_key, order):
     assert response.json() == {"code": "internal_error", "message": "Erreur interne"}
 
 
-# --- Monitoring (ADR-0008) ---
-
-
-def test_metrics_count_requests_and_predictions_by_model_version(client_with_model, order):
-    client_with_model.post("/predict", json=asdict(order))
-
-    client_with_model.headers.pop("X-API-Key")  # /metrics est public, comme /health
-    text = client_with_model.get("/metrics").text
-
-    assert 'livraison_predictions_total{model_version="test",decision="oui"} 1' in text
-    assert 'livraison_http_requests_total{route="/predict",method="POST",status="200"} 1' in text
-    assert "livraison_model_loaded 1" in text
-
-
-def test_metrics_report_a_missing_model(client):
-    assert "livraison_model_loaded 0" in client.get("/metrics").text
-
-
 # --- Publication des commandes express (ADR-0015) ---
 
 
@@ -268,5 +250,3 @@ def test_publication_failure_does_not_fail_the_prediction(settings_with_key, fak
     response = client.post("/predict", json=asdict(order))
 
     assert response.status_code == 200
-    client.headers.pop("X-API-Key")
-    assert 'livraison_express_publications_total{result="error"} 1' in client.get("/metrics").text

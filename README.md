@@ -13,7 +13,7 @@ Ce qui est en place :
 | Orchestration | Airflow : réentraînement chaque nuit, s'il est arrivé assez de nouvelles commandes labellisées | [ADR-0014](ADR.md) |
 | Service | API FastAPI protégée par clé d'API, canary du modèle à 90/10 (`CANARY_PERCENT`) | [ADR-0005](ADR.md), [ADR-0007](ADR.md) |
 | Temps réel | RabbitMQ : l'API publie chaque commande éligible à l'express dans la file `commandes_express` ; l'interface du logisticien (`http://127.0.0.1:8090`) la consomme et garde chaque commande jusqu'à ce qu'elle soit préparée | [ADR-0015](ADR.md) |
-| Monitoring | Métriques et SLO (Prometheus), traces (OpenTelemetry + Jaeger), logs JSON (Logstash, Elasticsearch, Kibana), performance du modèle (MLflow : scores sur les données récentes et dérive des données) | [ADR-0008 à ADR-0011](ADR.md) |
+| Observabilité | **Traceway**, tout-en-un : traces (OpenTelemetry), logs reliés aux traces, métriques, alertes et SLO. Performance du modèle dans MLflow (scores sur les données récentes, dérive des données) | [ADR-0008 à ADR-0011](ADR.md) |
 | Déploiement | Docker Compose, un fichier par environnement (dev, test, prod), image de prod minimale | [ADR-0003](ADR.md), [ADR-0004](ADR.md) |
 | CI/CD | GitHub Actions : Ruff, pytest (avec un vrai MongoDB), chargement du DAG Airflow, publication de l'image sur GitHub Container Registry | [CONTRIBUTING.md](CONTRIBUTING.md#cicd) |
 
@@ -64,9 +64,8 @@ Copier `.env.example` en `.env`. Une clé laissée vide prend la valeur par déf
 | `RANDOM_SEED` | `42` | Graine de la génération des données et de l'entraînement |
 | `API_KEYS` | vide | Clés acceptées dans l'en-tête `X-API-Key` de `/predict`, séparées par des virgules. Vide : `/predict` répond 401 (ADR-0007) |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` ou `ERROR` |
-| `LOG_FORMAT` | `text` | `text`, ou `json` pour Logstash et Kibana (ADR-0010) |
-| `LOG_DIR` | vide | Dossier où chaque service écrit aussi ses logs JSON (`<service>.log`), lus par Logstash. Vide : sortie standard seulement |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | vide | Adresse de Jaeger pour les traces (`http://jaeger:4318`). Vide : aucune trace envoyée (ADR-0009) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | vide | Adresse de Traceway (`http://traceway/api/otel`). Vide : aucune télémétrie envoyée (ADR-0008) |
+| `OTEL_EXPORTER_OTLP_HEADERS` | vide | Jeton du projet Traceway : `Authorization=Bearer%20<jeton>` |
 
 ### MLflow
 
@@ -104,7 +103,7 @@ Les fichiers `.env.dev`, `.env.test` et `.env.prod`, lus par `docker-compose.dev
 |---|---|---|
 | `development` | `API_KEYS`, `TRAINING_SOURCE_URL` | `API_PORT`, `CANARY_MODEL_VERSION`, `CANARY_PERCENT`, `LOG_LEVEL`, `MLFLOW_PORT`, `MODEL_THRESHOLD`, `MODEL_VERSION`, `RANDOM_SEED` |
 | `test` | `API_KEYS`, `MONGO_ROOT_PASSWORD`, `MONGO_TRAINING_PASSWORD`, `MONGO_ETL_PASSWORD`, `RABBITMQ_PASSWORD` | `API_PORT`, `ETL_BATCH_SIZE`, `ETL_HISTORY_ORDERS`, `ETL_INTERVAL_SECONDS`, `ETL_LIVE_ORDER_LIMIT`, `LOG_LEVEL`, `MLFLOW_PORT`, `MODEL_THRESHOLD`, `MODEL_VERSION`, `RANDOM_SEED` |
-| `production` | `API_KEYS`, `TRAINING_SOURCE_URL`, `RABBITMQ_PASSWORD`, `AIRFLOW_ADMIN_PASSWORD`, `AIRFLOW_DB_PASSWORD`, `AIRFLOW_FERNET_KEY`, `AIRFLOW_JWT_SECRET`, `AIRFLOW_API_SECRET_KEY` | `AIRFLOW_PORT`, `API_PORT`, `APP_VERSION`, `CANARY_MODEL_VERSION`, `CANARY_PERCENT`, `LOG_LEVEL`, `MLFLOW_PORT`, `MODEL_THRESHOLD`, `MODEL_VERSION`, `PROMOTION_METRIC`, `PROMOTION_MIN_GAIN`, `RANDOM_SEED`, `RETRAIN_MIN_NEW_ORDERS`, `RETRAIN_SCHEDULE` |
+| `production` | `API_KEYS`, `TRAINING_SOURCE_URL`, `RABBITMQ_PASSWORD`, `TRACEWAY_TOKEN`, `TRACEWAY_ADMIN_PASSWORD`, `TRACEWAY_JWT_SECRET`, `AIRFLOW_ADMIN_PASSWORD`, `AIRFLOW_DB_PASSWORD`, `AIRFLOW_FERNET_KEY`, `AIRFLOW_JWT_SECRET`, `AIRFLOW_API_SECRET_KEY` | `AIRFLOW_PORT`, `API_PORT`, `APP_VERSION`, `CANARY_MODEL_VERSION`, `CANARY_PERCENT`, `LOG_LEVEL`, `MLFLOW_PORT`, `MODEL_THRESHOLD`, `MODEL_VERSION`, `PROMOTION_METRIC`, `PROMOTION_MIN_GAIN`, `RANDOM_SEED`, `RETRAIN_MIN_NEW_ORDERS`, `RETRAIN_SCHEDULE` |
 
 Pour lancer un environnement sur un poste, copiez son modèle et remplissez-le avec les variables de l'Environment GitHub et les secrets transmis par l'équipe (un secret GitHub ne se relit jamais) :
 
@@ -167,7 +166,6 @@ La documentation interactive est disponible sur http://127.0.0.1:8000/docs.
 | `GET /health` | Le processus est vivant | 200 |
 | `GET /health/ready` | Le modèle est chargé | 200, ou 503 si aucun modèle |
 | `POST /predict` | Prédit l'éligibilité d'une commande. En-tête `X-API-Key` obligatoire | 200, 401 sans clé valide, 422 si la commande est invalide, 503 si aucun modèle |
-| `GET /metrics` | Métriques Prometheus : requêtes par route et statut, latence, prédictions par version du modèle et décision, modèle chargé, abonnés au flux | 200 |
 
 Exemple d'appel avec le fichier `order.json` du dépôt :
 
@@ -191,20 +189,24 @@ docker compose -f docker-compose.dev.yml --env-file .env.dev up -d --build api r
 
 Sans Docker : `python -m src.app logisticien` (avec `RABBITMQ_URL`). L'interface de gestion de RabbitMQ, avec l'état de la file, est sur `http://127.0.0.1:15672` (utilisateur `livraison`).
 
-### Observabilité : métriques, traces, logs et performance du modèle
+### Observabilité : Traceway, tout-en-un
 
-Les quatre outils tournent en prod, et en dev avec le profil `monitoring`. En dev, fixez `OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318` dans `.env.dev` pour envoyer les traces :
+Traceway reçoit les **traces, logs et métriques** de l'API, du logisticien et de l'entraînement, les relie par `trace_id`, et porte les **alertes et les SLO** (ADR-0008 à ADR-0011). Il tourne en prod, et en dev avec le profil `monitoring`. En dev, fixez `OTEL_EXPORTER_OTLP_ENDPOINT=http://traceway/api/otel` dans `.env.dev` pour envoyer la télémétrie :
 
 ```powershell
 docker compose -f docker-compose.dev.yml --env-file .env.dev --profile monitoring up -d --build
 ```
 
-| Outil | Pour quoi | Interface | Décision |
-|---|---|---|---|
-| Prometheus | Métriques et alertes : SLO de `/predict` (disponibilité ≥ 99,5 %, latence p95 < 200 ms), modèle chargé, part de commandes éligibles, publications RabbitMQ | `http://127.0.0.1:9090` (onglets *Graph* et *Alerts*) | ADR-0008 |
-| Jaeger | Traces : une commande suivie de `/predict` jusqu'au clic « Préparée » du logisticien, et les étapes de chaque entraînement, en diagramme de Gantt | `http://127.0.0.1:16686` | ADR-0009 |
-| Kibana (ELK) | Logs JSON de l'API, de l'entraînement et du logisticien ; filtre par `trace_id` pour retrouver les logs d'une trace | `http://127.0.0.1:5601`, vue « Logs livraison-express » dans *Discover* | ADR-0010 |
-| MLflow | Performance du modèle : scores du nouveau modèle et du modèle en service sur les commandes récentes, dérive des données (`drift_psi_*`) | `http://127.0.0.1:5000` | ADR-0011 |
+Interface : `http://127.0.0.1:8100`, compte administrateur `admin@livraison-express.example` (mot de passe `TRACEWAY_ADMIN_PASSWORD`, `dev-local-admin` en dev). Le compte et le projet sont créés au premier démarrage, à partir des secrets.
+
+| Ce qu'on y voit | Où |
+|---|---|
+| Une commande suivie de `/predict` jusqu'au clic « Préparée » du logisticien, en diagramme de Gantt ; les étapes de chaque entraînement | *Traces* |
+| Les logs de l'API, du logisticien et de l'entraînement, et ceux d'une trace donnée | *Logs*, ou le panneau *Logs* d'une trace |
+| Trafic, erreurs et latence de chaque route ; prédictions par version du modèle ; probabilités ; publications RabbitMQ | *Endpoints*, *Dashboards* |
+| SLO de `/predict` (disponibilité ≥ 99,5 %, latence p95 < 200 ms) et alertes | *SLOs*, *Alerts* |
+
+La performance du modèle (scores sur les commandes récentes, dérive des données `drift_psi_*`) est dans MLflow (`http://127.0.0.1:5000`).
 
 ### Format d'une commande
 
